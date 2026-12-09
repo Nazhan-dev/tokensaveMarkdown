@@ -6,12 +6,15 @@ const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selec
 const state = {
   health: null,
   config: null,
+  providers: [],
+  aiUsage: null,
   supported: [],
   jobs: [],
   selectedId: null,
   rawMarkdown: "",
   tab: "rendered",
   filter: "all",
+  uploadRoute: "auto",
   watchers: new Map(),
 };
 
@@ -31,7 +34,7 @@ document.addEventListener("DOMContentLoaded", () => {
 async function init() {
   applyTheme(storedTheme());
   bindEvents();
-  await Promise.allSettled([loadHealth(), loadConfig(), loadConverters(), loadJobs()]);
+  await Promise.allSettled([loadHealth(), loadConfig(), loadConverters(), loadJobs(), loadProviders(), loadAiUsage()]);
   updateSystemUI();
   renderQueue();
   if (!state.health) {
@@ -87,6 +90,16 @@ function bindEvents() {
   $("#theme-toggle").addEventListener("click", toggleTheme);
   $("#settings-btn").addEventListener("click", openSettings);
   $("#keychain-test").addEventListener("click", testKeychain);
+  $("#ai-settings-save").addEventListener("click", saveAiSettings);
+  $("#provider-settings").addEventListener("click", onProviderAction);
+  $$(".route-btn").forEach((button) => {
+    button.addEventListener("click", () => setUploadRoute(button.dataset.uploadRoute));
+  });
+
+  const settingsForm = $("#settings-form");
+  settingsForm.addEventListener("submit", (event) => {
+    if (event.submitter?.value !== "close") event.preventDefault();
+  });
 
   const dialog = $("#settings-dialog");
   dialog.addEventListener("click", (event) => {
@@ -94,12 +107,9 @@ function bindEvents() {
   });
 
   $$(".mode-btn").forEach((button) => {
-    button.addEventListener("click", () => {
-      if (button.dataset.mode === "assisted") {
-        toast("AI-Assisted mode arrives in M3. Bring a Gemini, OpenAI-compatible, or Ollama key.", "info");
-        return;
-      }
-      setMode("local");
+    button.addEventListener("click", async () => {
+      if (button.dataset.mode === state.config?.mode) return;
+      await setModeRemote(button.dataset.mode);
     });
   });
 }
@@ -123,6 +133,44 @@ async function loadConverters() {
   state.supported = data.extensions || [];
 }
 
+async function loadProviders() {
+  try {
+    const response = await fetch("/api/providers", { cache: "no-store" });
+    if (!response.ok) return;
+    const data = await response.json();
+    state.providers = data.providers || [];
+    renderProviderSettings();
+  } catch {
+    state.providers = [];
+  }
+}
+
+async function loadAiUsage() {
+  try {
+    const response = await fetch("/api/ai/usage", { cache: "no-store" });
+    if (!response.ok) return;
+    state.aiUsage = await response.json();
+    renderAiUsage();
+  } catch {
+    /* usage is shown next time Settings opens or a job finishes */
+  }
+}
+
+async function patchConfig(patch) {
+  const response = await fetch("/api/config", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload.detail || `Settings save failed (${response.status})`);
+  }
+  state.config = payload;
+  if (state.health) state.health.mode = payload.mode;
+  return payload;
+}
+
 async function loadJobs() {
   const response = await fetch("/api/jobs", { cache: "no-store" });
   if (!response.ok) return;
@@ -140,7 +188,9 @@ async function loadJobs() {
 
 function updateSystemUI() {
   const count = state.health?.supported?.length || state.supported.length;
-  $("#format-badge").textContent = count ? `${count} formats` : "M1 local";
+  $("#format-badge").textContent = count ? `${count} formats` : "M3 local";
+  const mode = state.config?.mode || state.health?.mode || "local";
+  setMode(mode === "assisted" ? "assisted" : "local");
   if (!state.health) return;
 
   $("#app-dir").textContent = state.health.app_dir || "unknown";
@@ -181,6 +231,12 @@ async function uploadFiles(files) {
 async function uploadFile(file) {
   const form = new FormData();
   form.append("file", file);
+  if (state.uploadRoute === "ai") {
+    form.append("ai_first", "true");
+    form.append("confirmed_paid", "true");
+  } else if (state.uploadRoute === "local") {
+    form.append("keep_local", "true");
+  }
 
   const response = await fetch("/api/jobs", { method: "POST", body: form });
   if (!response.ok) {
@@ -236,6 +292,7 @@ function watchJob(jobId) {
       renderErrorPreview(job);
     }
     refreshStorage();
+    loadAiUsage();
   };
 
   const startPolling = () => {
@@ -336,6 +393,12 @@ function jobCard(job) {
   const saved = job.savings_pct != null ? `${Math.round(job.savings_pct)}% smaller` : "";
   const details = [fmtSize(job.size), `<span class="status-text ${status.cls}">${status.label}</span>`];
   if (job.engine) details.push(escapeHtml(job.engine));
+  if (job.model) details.push(escapeHtml(job.model));
+  if (job.ai_first) details.push("AI first");
+  if (job.keep_local) details.push("Keep local");
+  if (job.input_tokens != null || job.output_tokens != null) {
+    details.push(`AI ~${fmtTokens(job.input_tokens)} → ~${fmtTokens(job.output_tokens)}`);
+  }
   if (tokenLine) details.push(tokenLine);
   if (saved) details.push(saved);
 
@@ -366,7 +429,7 @@ function jobCard(job) {
         <div class="job-title-row">
           <span class="job-name">${escapeHtml(job.filename)}</span>
           ${job.cached ? '<span class="route-badge is-cache" title="Reused from the content cache">CACHED</span>' : ""}
-          <span class="route-badge">${escapeHtml(String(job.route || "local").toUpperCase())}</span>
+          <span class="route-badge${job.route === "ai" ? " is-ai" : ""}" title="${job.route === "ai" ? `AI conversion${job.provider ? ` via ${escapeHtml(job.provider)}` : ""}${job.model ? ` (${escapeHtml(job.model)})` : ""}` : "Local conversion"}">${escapeHtml(String(job.route || "local").toUpperCase())}</span>
         </div>
         <div class="job-sub">${details.join(" · ")}</div>
         ${note}
@@ -504,10 +567,19 @@ function clearPreview() {
 }
 
 function previewMeta(job) {
+  const routeLabel = String(job.route || "local").toUpperCase();
   const chips = [
-    `<span class="chip chip-accent">${escapeHtml(String(job.route || "local").toUpperCase())} route</span>`,
+    `<span class="chip ${job.route === "ai" ? "chip-warn" : "chip-accent"}">${escapeHtml(routeLabel)} route</span>`,
   ];
   if (job.engine) chips.push(`<span class="chip">${escapeHtml(job.engine)}</span>`);
+  if (job.provider || job.model) {
+    chips.push(`<span class="chip">${escapeHtml([job.provider, job.model].filter(Boolean).join(" / "))}</span>`);
+  }
+  if (job.ai_first) chips.push('<span class="chip">AI first</span>');
+  if (job.keep_local) chips.push('<span class="chip">Keep local</span>');
+  if (job.input_tokens != null || job.output_tokens != null) {
+    chips.push(`<span class="chip">AI ~${fmtTokens(job.input_tokens)} → ~${fmtTokens(job.output_tokens)} tokens</span>`);
+  }
   if (job.cached) chips.push(`<span class="chip chip-good">cache hit</span>`);
   if (job.markdown_tokens != null) {
     chips.push(
@@ -673,7 +745,8 @@ async function refreshStorage() {
 
 /* Settings */
 
-function openSettings() {
+async function openSettings() {
+  await Promise.allSettled([loadConfig(), loadProviders(), loadAiUsage()]);
   populateSettings();
   const dialog = $("#settings-dialog");
   if (typeof dialog.showModal === "function") {
@@ -694,8 +767,235 @@ function populateSettings() {
   $("#chunk-budget").textContent = budget
     ? `~${Number(budget).toLocaleString("en-US")} tokens`
     : "~2,000 tokens";
+
+  const ai = state.config?.ai || {};
+  $("#ai-default-provider").value = ai.default_provider || "google";
+  $$(".ai-fallback").forEach((checkbox) => {
+    checkbox.checked = (ai.fallback || []).includes(checkbox.value);
+  });
+  $("#ai-daily-cap").value = ai.daily_request_cap ?? 40;
+  $("#ai-max-pages").value = ai.max_pages_per_job ?? 8;
+  $("#ai-confirm-paid").checked = ai.confirm_before_paid !== false;
+  $("#ai-warn-free").checked = state.config?.privacy?.warn_on_free_tier !== false;
+  $("#ai-redact").value = (state.config?.privacy?.redact || []).join("\n");
+  renderAiUsage();
+  renderProviderSettings();
+
   applyCacheStats(state.health?.cache, state.health?.history);
   refreshStorage();
+}
+
+function renderAiUsage() {
+  const node = $("#ai-usage");
+  if (!node) return;
+  const usage = state.aiUsage || state.health?.ai?.usage;
+  if (!usage) {
+    node.textContent = "—";
+    return;
+  }
+  const cap = usage.daily_request_cap;
+  node.textContent = cap == null || cap === ""
+    ? `${usage.requests_today ?? 0} request(s)`
+    : `${usage.requests_today ?? 0} / ${cap}`;
+}
+
+function providerState(status) {
+  if (!status.enabled) return { label: "Disabled", cls: "" };
+  if (status.configured) return { label: "Ready", cls: "tag-accent" };
+  return { label: status.requires_key && !status.has_key ? "Needs key" : "Needs setup", cls: "tag-warn" };
+}
+
+function renderProviderSettings() {
+  const container = $("#provider-settings");
+  if (!container) return;
+  if (!state.providers.length) {
+    container.innerHTML = `<p class="hint">Provider settings are unavailable right now. Start the backend, then reopen Settings.</p>`;
+    return;
+  }
+
+  container.innerHTML = state.providers.map((provider) => {
+    const stateInfo = providerState(provider);
+    const modelOptions = (provider.models || [])
+      .map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.label || model.id)}</option>`)
+      .join("");
+    const baseField = provider.id === "google"
+      ? ""
+      : `
+        <label class="field">
+          <span>Base URL</span>
+          <input type="url" class="provider-base" value="${escapeHtml(provider.base_url || "")}" placeholder="${provider.id === "ollama" ? "http://127.0.0.1:11434" : "https://api.example.com/v1"}" spellcheck="false">
+        </label>`;
+    const keyPlaceholder = provider.has_key
+      ? "Saved in OS keychain — enter a new key to replace it"
+      : provider.requires_key
+        ? "Paste your API key"
+        : "Optional API key";
+
+    return `
+      <div class="provider-card" data-provider="${escapeHtml(provider.id)}">
+        <div class="provider-head">
+          <div>
+            <strong>${escapeHtml(provider.label)}</strong>
+            <p>${escapeHtml(provider.description || "")}</p>
+          </div>
+          <span class="tag ${stateInfo.cls}">${escapeHtml(stateInfo.label)}</span>
+        </div>
+
+        <label class="check-row">
+          <input type="checkbox" class="provider-enabled" ${provider.enabled ? "checked" : ""}>
+          Enabled
+        </label>
+        ${baseField}
+        <label class="field">
+          <span>Model</span>
+          <input type="text" class="provider-model" value="${escapeHtml(provider.model || "")}" list="models-${escapeHtml(provider.id)}" placeholder="Model id" spellcheck="false">
+          <datalist id="models-${escapeHtml(provider.id)}">${modelOptions}</datalist>
+        </label>
+        ${provider.key_supported ? `
+        <label class="field">
+          <span>${provider.id === "ollama" ? "API key (optional)" : "API key"}</span>
+          <input type="password" class="provider-key" value="" autocomplete="new-password" placeholder="${escapeHtml(keyPlaceholder)}">
+        </label>` : ""}
+
+        <div class="provider-actions">
+          ${provider.key_supported ? `<button type="button" class="btn btn-ghost" data-action="save-key">Save key</button>` : ""}
+          ${provider.key_supported ? `<button type="button" class="btn btn-ghost" data-action="remove-key">Remove key</button>` : ""}
+          <button type="button" class="btn btn-ghost" data-action="test">Test connection</button>
+          <button type="button" class="btn btn-ghost" data-action="models">Load models</button>
+          <button type="button" class="btn btn-primary" data-action="save-provider">Save provider</button>
+        </div>
+        <p class="hint provider-detail" aria-live="polite"></p>
+      </div>
+    `;
+  }).join("");
+}
+
+function providerDetail(card, message) {
+  const detail = $(".provider-detail", card);
+  if (detail) detail.textContent = message || "";
+}
+
+function freshProviderCard(providerId) {
+  return $(`.provider-card[data-provider="${CSS.escape(providerId)}"]`);
+}
+
+async function onProviderAction(event) {
+  const button = event.target.closest("[data-action]");
+  if (!button) return;
+  const card = button.closest(".provider-card");
+  if (!card) return;
+  const providerId = card.dataset.provider;
+  const action = button.dataset.action;
+  const original = button.textContent;
+
+  try {
+    button.disabled = true;
+    button.textContent = "Working…";
+
+    if (action === "save-key") {
+      const input = $(".provider-key", card);
+      const apiKey = input.value.trim();
+      if (!apiKey) {
+        providerDetail(card, "Enter a key first. Saved keys are never shown again.");
+        return;
+      }
+      const response = await fetch(`/api/providers/${providerId}/key`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: apiKey }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || "Could not save the key.");
+      input.value = "";
+      await loadProviders();
+      providerDetail(freshProviderCard(providerId) || card, "Key saved in the OS keychain.");
+      toast(`${providerId} key saved.`, "success");
+      return;
+    }
+
+    if (action === "remove-key") {
+      const response = await fetch(`/api/providers/${providerId}/key`, { method: "DELETE" });
+      if (!response.ok) throw new Error("Could not remove the saved key.");
+      await loadProviders();
+      providerDetail(freshProviderCard(providerId) || card, "Saved key removed.");
+      toast(`${providerId} key removed.`, "info");
+      return;
+    }
+
+    if (action === "test") {
+      const response = await fetch(`/api/providers/${providerId}/test`, { method: "POST" });
+      const payload = await response.json().catch(() => ({}));
+      providerDetail(card, payload.detail || (payload.ok ? "Connection ok." : "Connection failed."));
+      toast(payload.detail || "Provider test finished.", payload.ok ? "success" : "error");
+      return;
+    }
+
+    if (action === "models") {
+      const response = await fetch(`/api/providers/${providerId}/models`, { cache: "no-store" });
+      const payload = await response.json().catch(() => ({}));
+      const models = payload.models || [];
+      const list = $(`#models-${CSS.escape(providerId)}`);
+      if (list) {
+        list.innerHTML = models.map((model) => `<option value="${escapeHtml(model.id)}">${escapeHtml(model.label || model.id)}</option>`).join("");
+      }
+      const modelInput = $(".provider-model", card);
+      if (!modelInput.value && models.length) modelInput.value = models[0].id;
+      providerDetail(card, payload.error || `Loaded ${models.length} model(s).`);
+      return;
+    }
+
+    if (action === "save-provider") {
+      const patch = {
+        enabled: $(".provider-enabled", card).checked,
+        model: $(".provider-model", card).value.trim(),
+      };
+      const baseInput = $(".provider-base", card);
+      if (baseInput) patch.base_url = baseInput.value.trim();
+      await patchConfig({ providers: { [providerId]: patch } });
+      await loadProviders();
+      providerDetail(freshProviderCard(providerId) || card, "Provider settings saved.");
+      toast("Provider settings saved.", "success");
+      return;
+    }
+  } catch (error) {
+    providerDetail(card, error.message);
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+async function saveAiSettings() {
+  const button = $("#ai-settings-save");
+  const defaultProvider = $("#ai-default-provider").value;
+  const fallback = $$(".ai-fallback")
+    .filter((checkbox) => checkbox.checked && checkbox.value !== defaultProvider)
+    .map((checkbox) => checkbox.value);
+  const redact = $("#ai-redact").value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+
+  button.disabled = true;
+  try {
+    await patchConfig({
+      ai: {
+        default_provider: defaultProvider,
+        fallback,
+        daily_request_cap: Number($("#ai-daily-cap").value || 40),
+        max_pages_per_job: Number($("#ai-max-pages").value || 8),
+        confirm_before_paid: $("#ai-confirm-paid").checked,
+      },
+      privacy: {
+        warn_on_free_tier: $("#ai-warn-free").checked,
+        redact,
+      },
+    });
+    toast("AI settings saved.", "success");
+    loadAiUsage();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function testKeychain() {
@@ -729,11 +1029,85 @@ async function testKeychain() {
 /* Mode and theme */
 
 function setMode(mode) {
+  const assisted = mode === "assisted";
   $$(".mode-btn").forEach((button) => {
     const active = button.dataset.mode === mode;
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-pressed", String(active));
+    button.removeAttribute("aria-disabled");
   });
+
+  const pill = $("#privacy-pill");
+  pill.classList.toggle("is-assisted", assisted);
+  $("#privacy-text").textContent = assisted
+    ? "AI-Assisted · local first, AI only when needed"
+    : "Local only · nothing leaves this device";
+
+  const localStatus = $("#mode-local-status");
+  const assistedStatus = $("#mode-assisted-status");
+  if (localStatus && assistedStatus) {
+    localStatus.textContent = assisted ? "Off" : "Active";
+    localStatus.classList.toggle("tag-accent", !assisted);
+    assistedStatus.textContent = assisted ? "Active" : "Off";
+    assistedStatus.classList.toggle("tag-accent", assisted);
+  }
+
+  $$(".route-btn").forEach((button) => {
+    if (button.dataset.uploadRoute === "ai") button.disabled = !assisted;
+  });
+  if (!assisted && state.uploadRoute === "ai") setUploadRoute("auto");
+  else updateRouteNote();
+}
+
+async function setModeRemote(mode) {
+  try {
+    await patchConfig({ mode });
+    setMode(mode);
+    if (mode === "assisted") {
+      const ready = state.providers.some((provider) => provider.enabled && provider.configured);
+      toast(
+        ready
+          ? "AI-Assisted mode on. Local conversion still runs first."
+          : "AI-Assisted mode on. Add and enable a provider in Settings to use fallback.",
+        "info",
+      );
+    } else {
+      toast("Local mode on. No files will be sent to providers.", "success");
+    }
+    loadProviders();
+    loadAiUsage();
+  } catch (error) {
+    toast(error.message, "error");
+    setMode(state.config?.mode || "local");
+  }
+}
+
+function setUploadRoute(route) {
+  if (route === "ai" && state.config?.mode !== "assisted") {
+    toast("Switch to AI-Assisted mode before marking uploads AI-first.", "error");
+    return;
+  }
+  state.uploadRoute = ["auto", "ai", "local"].includes(route) ? route : "auto";
+  $$(".route-btn").forEach((button) => {
+    const active = button.dataset.uploadRoute === state.uploadRoute;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  updateRouteNote();
+}
+
+function updateRouteNote() {
+  const note = $("#route-options-note");
+  if (!note) return;
+  if (state.uploadRoute === "ai") {
+    note.textContent = "AI first for the next uploads; local conversion is the fallback if AI fails.";
+  } else if (state.uploadRoute === "local") {
+    note.textContent = "Keep local: these uploads will never be sent to a provider.";
+  } else if (state.config?.mode === "assisted") {
+    note.textContent = "Local first; AI only if local conversion cannot finish.";
+  } else {
+    note.textContent = "Local mode: nothing leaves this device.";
+  }
 }
 
 function storedTheme() {

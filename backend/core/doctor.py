@@ -104,6 +104,7 @@ def run_checks(keychain_test: bool = False) -> list[Check]:
         )
 
     checks.append(_database_check())
+    checks.append(_ai_check())
 
     from .capabilities import capabilities
 
@@ -135,6 +136,25 @@ def _database_check() -> Check:
         return Check("History database", True, f"{jobs} saved job(s) at {history.database_path()}")
     except Exception as exc:  # noqa: BLE001 - report any SQLite failure as a check
         return Check("History database", False, f"unavailable: {exc}")
+
+
+def _ai_check() -> Check:
+    try:
+        from .config import read_config
+        from .providers.registry import provider_status
+
+        statuses = provider_status(read_config())
+        configured = [status["label"] for status in statuses if status["enabled"] and status["configured"]]
+        if configured:
+            return Check("AI providers", True, "configured: " + ", ".join(configured), required=False)
+        return Check(
+            "AI providers",
+            False,
+            "optional, none configured (add a key/model in Settings)",
+            required=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return Check("AI providers", False, f"unavailable: {exc}", required=False)
 
 
 def _missing_detail(key: str) -> str:

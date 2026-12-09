@@ -35,5 +35,6 @@ def capabilities() -> dict[str, bool]:
             and (_has_module("openpyxl") or _has_module("markitdown"))
         ),
         "ocr": ocr,
+        "ai": _has_module("httpx"),
         "tesseract": bool(tesseract),
     }

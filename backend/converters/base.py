@@ -22,6 +22,9 @@ class ConversionOptions:
     mode: str = "local"
     ai_first: bool = False
     keep_local: bool = False
+    provider: str = ""
+    model: str = ""
+    confirmed_paid: bool = False
     max_file_mb: int = 50
     max_pdf_pages: int = 200
     ocr_language: str = "eng"
@@ -37,6 +40,12 @@ class ConversionResult:
     warnings: list[str] = field(default_factory=list)
     source_tokens: int | None = None
     markdown_tokens: int | None = None
+    route: str = "local"
+    provider: str | None = None
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    ai_requests: int = 0
 
 
 class Converter(Protocol):

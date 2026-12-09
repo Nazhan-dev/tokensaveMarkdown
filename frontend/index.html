@@ -32,17 +32,16 @@
           class="mode-btn"
           data-mode="assisted"
           aria-pressed="false"
-          aria-disabled="true"
-          title="AI-Assisted mode arrives in M3. Providers: Gemini, OpenAI-compatible, Ollama."
+          title="AI-Assisted mode: local first, AI only when needed or marked AI-first. Providers: Gemini, OpenAI-compatible, Ollama."
         >
-          AI-Assisted <span class="soon">M3</span>
+          AI-Assisted
         </button>
       </div>
 
       <div class="top-actions">
         <span class="privacy-pill" id="privacy-pill">
           <span class="dot"></span>
-          Local only · nothing leaves this device
+          <span id="privacy-text">Local only · nothing leaves this device</span>
         </span>
         <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle color theme" title="Toggle theme">
           <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
@@ -70,7 +69,7 @@
             <h1 id="convert-title">Convert</h1>
             <p class="panel-sub">Local conversion. Zero tokens by default.</p>
           </div>
-          <span class="badge" id="format-badge">M2 local</span>
+          <span class="badge" id="format-badge">M3 local</span>
         </div>
 
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose files to convert">
@@ -85,6 +84,16 @@
           <span class="drop-title">Drop files to convert</span>
           <span class="drop-sub">or <span class="link">browse</span> from your computer</span>
           <span class="drop-note" id="drop-note">PDF, Word, PowerPoint, Excel, HTML, images (OCR), text, Markdown, CSV, JSON, YAML, and code — converted on this machine.</span>
+        </div>
+
+        <div class="route-options" aria-label="Routing for new uploads">
+          <span class="route-options-label">For new uploads</span>
+          <div class="route-seg" role="group" aria-label="Upload routing">
+            <button type="button" class="route-btn is-active" data-upload-route="auto" aria-pressed="true">Auto</button>
+            <button type="button" class="route-btn" data-upload-route="ai" aria-pressed="false">AI first</button>
+            <button type="button" class="route-btn" data-upload-route="local" aria-pressed="false">Keep local</button>
+          </div>
+          <span class="route-options-note" id="route-options-note">Local first; AI only if local conversion cannot finish.</span>
         </div>
 
         <div class="queue-head">
@@ -141,7 +150,7 @@
     </main>
 
     <dialog id="settings-dialog" class="dialog" aria-labelledby="settings-title">
-      <form method="dialog" class="dialog-card">
+      <form method="dialog" class="dialog-card" id="settings-form">
         <header class="dialog-head">
           <h2 id="settings-title">Settings</h2>
           <button type="submit" class="icon-btn" value="close" aria-label="Close settings">
@@ -153,9 +162,9 @@
 
         <section class="setting-group">
           <h3>Mode</h3>
-          <div class="setting-row"><span>Local</span><span class="tag tag-accent">Active</span></div>
-          <div class="setting-row muted"><span>AI-Assisted · Gemini, OpenAI-compatible, Ollama</span><span class="tag">M3</span></div>
-          <p class="hint">Local mode makes no outbound requests. AI mode will be opt-in per file and per job.</p>
+          <div class="setting-row"><span>Local</span><span class="tag tag-accent" id="mode-local-status">Active</span></div>
+          <div class="setting-row muted"><span>AI-Assisted · Gemini, OpenAI-compatible, Ollama</span><span class="tag" id="mode-assisted-status">Off</span></div>
+          <p class="hint">Local mode makes no outbound requests. In AI-Assisted mode the app still converts locally first unless a job is marked AI-first, and any file can be locked with “Keep local”.</p>
         </section>
 
         <section class="setting-group">
@@ -167,11 +176,48 @@
         </section>
 
         <section class="setting-group">
-          <h3>Providers</h3>
-          <div class="setting-row muted"><span>Google Gemini</span><span class="tag">M3</span></div>
-          <div class="setting-row muted"><span>OpenAI-compatible</span><span class="tag">M3</span></div>
-          <div class="setting-row muted"><span>Ollama</span><span class="tag">M3</span></div>
-          <p class="hint">Bring your own key: Gemini free tier, OpenRouter/Groq through a compatible base URL, or local Ollama.</p>
+          <h3>Providers (BYOK)</h3>
+          <div id="provider-settings" class="provider-settings">
+            <p class="hint">Loading provider settings…</p>
+          </div>
+          <p class="hint">Bring your own key: Gemini free tier, OpenRouter/Groq through a compatible base URL, or local Ollama. Keys are saved only in the OS credential store.</p>
+        </section>
+
+        <section class="setting-group">
+          <h3>AI routing &amp; budgets</h3>
+          <div class="kv"><span>AI requests today</span><span id="ai-usage">—</span></div>
+          <label class="field">
+            <span>Default provider</span>
+            <select id="ai-default-provider">
+              <option value="google">Google Gemini</option>
+              <option value="openai_compatible">OpenAI-compatible</option>
+              <option value="ollama">Ollama (local)</option>
+            </select>
+          </label>
+          <div class="field">
+            <span class="field-label">Fallback providers</span>
+            <label class="check-row"><input type="checkbox" class="ai-fallback" value="google"> Google Gemini</label>
+            <label class="check-row"><input type="checkbox" class="ai-fallback" value="openai_compatible"> OpenAI-compatible</label>
+            <label class="check-row"><input type="checkbox" class="ai-fallback" value="ollama"> Ollama (local)</label>
+          </div>
+          <div class="field-grid">
+            <label class="field">
+              <span>Daily AI request cap</span>
+              <input type="number" id="ai-daily-cap" min="0" max="100000" step="1">
+            </label>
+            <label class="field">
+              <span>Max PDF pages per AI job</span>
+              <input type="number" id="ai-max-pages" min="1" max="200" step="1">
+            </label>
+          </div>
+          <label class="check-row"><input type="checkbox" id="ai-confirm-paid"> Confirm before paid models (AI-first confirms for that job)</label>
+          <label class="check-row"><input type="checkbox" id="ai-warn-free"> Warn when a free-tier provider is used</label>
+          <label class="field">
+            <span>Redact before sending (one regex per line)</span>
+            <textarea id="ai-redact" rows="3" spellcheck="false" placeholder="e.g. SECRET-[0-9]+"></textarea>
+          </label>
+          <button type="button" class="btn btn-ghost" id="ai-settings-save">Save AI settings</button>
+          <p class="hint">Free-tier and other remote providers receive the file content you send. Use Keep local for sensitive documents.</p>
         </section>
 
         <section class="setting-group">

@@ -17,11 +17,13 @@ from pathlib import Path
 from ..converters.base import (
     ConversionError,
     ConversionOptions,
+    ConversionResult,
     UnsupportedFormat,
 )
-from ..converters.registry import convert_file
 from . import cache, history
-from .config import ensure_app_dirs, get_paths
+from .ai import convert_with_routing
+from .config import ensure_app_dirs, get_paths, read_config
+from .providers.base import ProviderError
 from .tokens import estimate_tokens, savings_percent
 
 
@@ -41,6 +43,14 @@ class Job:
     route: str = "local"
     engine: str | None = None
     method: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    ai_first: bool = False
+    keep_local: bool = False
+    confirmed_paid: bool = False
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    ai_requests: int = 0
     title: str | None = None
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
@@ -61,6 +71,13 @@ class Job:
             "route": self.route,
             "engine": self.engine,
             "method": self.method,
+            "provider": self.provider,
+            "model": self.model,
+            "ai_first": self.ai_first,
+            "keep_local": self.keep_local,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "ai_requests": self.ai_requests,
             "title": self.title,
             "warnings": list(self.warnings),
             "error": self.error,
@@ -173,7 +190,7 @@ async def run_job(
     except UnsupportedFormat as exc:
         job.status = "error"
         job.error = str(exc)
-    except ConversionError as exc:
+    except (ConversionError, ProviderError) as exc:
         job.status = "error"
         job.error = str(exc)
     except Exception as exc:  # noqa: BLE001 - report any converter failure to the UI
@@ -185,32 +202,106 @@ async def run_job(
 
 
 async def _convert(job: Job, source_path: Path, options: ConversionOptions) -> str:
-    if options.cache:
+    assisted = (options.mode or "local") == "assisted" and not options.keep_local
+
+    def apply_result(result: ConversionResult) -> None:
+        job.route = str(getattr(result, "route", "local") or "local")
+        job.engine = result.engine
+        job.method = result.method
+        job.provider = getattr(result, "provider", None)
+        job.model = getattr(result, "model", None)
+        job.input_tokens = getattr(result, "input_tokens", None)
+        job.output_tokens = getattr(result, "output_tokens", None)
+        job.ai_requests = int(getattr(result, "ai_requests", 0) or 0)
+        job.title = result.title
+        job.warnings = list(result.warnings)
+        job.source_tokens = result.source_tokens
+        job.markdown_tokens = result.markdown_tokens or estimate_tokens(result.markdown)
+
+    def apply_cache_entry(entry) -> None:
+        job.cached = True
+        job.route = str(getattr(entry, "route", "local") or "local")
+        job.engine = entry.engine
+        job.method = "cache"
+        job.provider = getattr(entry, "provider", None)
+        job.model = getattr(entry, "model", None)
+        job.input_tokens = getattr(entry, "input_tokens", None)
+        job.output_tokens = getattr(entry, "output_tokens", None)
+        job.ai_requests = int(getattr(entry, "ai_requests", 0) or 0)
+        job.title = entry.title
+        job.warnings = list(entry.warnings)
+        job.source_tokens = entry.source_tokens
+        job.markdown_tokens = entry.markdown_tokens or estimate_tokens(entry.markdown)
+
+    # Local entries are route-scoped. AI-first jobs must not accidentally reuse
+    # them, because the user explicitly asked for a provider transcription.
+    if options.cache and not (assisted and options.ai_first):
         entry = cache.get(
             job.sha256,
             extension=job.extension,
             max_pdf_pages=options.max_pdf_pages,
             ocr_language=options.ocr_language,
+            route="local",
         )
         if entry is not None:
-            job.cached = True
-            job.engine = entry.engine
-            job.method = "cache"
-            job.title = entry.title
-            job.warnings = list(entry.warnings)
-            job.source_tokens = entry.source_tokens
-            job.markdown_tokens = entry.markdown_tokens or estimate_tokens(entry.markdown)
+            apply_cache_entry(entry)
             return entry.markdown
 
-    result = await asyncio.to_thread(convert_file, source_path, options)
-    job.engine = result.engine
-    job.method = result.method
-    job.title = result.title
-    job.warnings = result.warnings
-    job.source_tokens = result.source_tokens
-    job.markdown_tokens = result.markdown_tokens
+    def ai_cache_lookup(provider_id: str, model: str) -> ConversionResult | None:
+        if not options.cache:
+            return None
+        entry = cache.get(
+            job.sha256,
+            extension=job.extension,
+            max_pdf_pages=options.max_pdf_pages,
+            ocr_language=options.ocr_language,
+            route="ai",
+            provider=provider_id,
+            model=model,
+        )
+        if entry is None:
+            return None
+        return ConversionResult(
+            markdown=entry.markdown,
+            engine=entry.engine,
+            method="cache",
+            title=entry.title,
+            warnings=list(entry.warnings),
+            source_tokens=entry.source_tokens,
+            markdown_tokens=entry.markdown_tokens or estimate_tokens(entry.markdown),
+            route="ai",
+            provider=entry.provider,
+            model=entry.model,
+            input_tokens=entry.input_tokens,
+            output_tokens=entry.output_tokens,
+            ai_requests=int(entry.ai_requests or 0),
+        )
 
-    if options.cache:
+    def ai_cache_store(result: ConversionResult) -> None:
+        if options.cache:
+            cache.put_result(
+                job.sha256,
+                result,
+                job.filename,
+                extension=job.extension,
+                max_pdf_pages=options.max_pdf_pages,
+                ocr_language=options.ocr_language,
+            )
+
+    result = await asyncio.to_thread(
+        convert_with_routing,
+        source_path,
+        options,
+        read_config(),
+        cache_lookup=ai_cache_lookup,
+        cache_store=ai_cache_store,
+        job_id=job.id,
+    )
+    if getattr(result, "method", None) == "cache":
+        job.cached = True
+    apply_result(result)
+
+    if options.cache and str(getattr(result, "route", "local")) == "local":
         cache.put_result(
             job.sha256,
             result,
@@ -221,6 +312,14 @@ async def _convert(job: Job, source_path: Path, options: ConversionOptions) -> s
         )
 
     return result.markdown
+
+
+def _row_value(row, name: str, default=None):
+    try:
+        value = row[name]
+    except (IndexError, KeyError, TypeError):
+        return default
+    return default if value is None else value
 
 
 def _job_from_row(row, jobs_root: Path) -> Job:
@@ -245,6 +344,14 @@ def _job_from_row(row, jobs_root: Path) -> Job:
         route=row["route"],
         engine=row["engine"],
         method=row["method"],
+        provider=_row_value(row, "provider"),
+        model=_row_value(row, "model"),
+        ai_first=bool(_row_value(row, "ai_first", 0)),
+        keep_local=bool(_row_value(row, "keep_local", 0)),
+        confirmed_paid=bool(_row_value(row, "confirmed_paid", 0)),
+        input_tokens=_row_value(row, "input_tokens"),
+        output_tokens=_row_value(row, "output_tokens"),
+        ai_requests=int(_row_value(row, "ai_requests", 0) or 0),
         title=row["title"],
         warnings=[str(item) for item in warnings],
         error=row["error"],

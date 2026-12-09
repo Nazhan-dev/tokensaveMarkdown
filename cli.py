@@ -29,8 +29,30 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument(
         "--mode",
         choices=["local", "assisted"],
-        default="local",
-        help="Conversion mode. AI is not wired yet, so assisted still runs locally.",
+        default=None,
+        help="Conversion mode (default: saved config, otherwise local).",
+    )
+    convert.add_argument(
+        "--ai-first",
+        action="store_true",
+        help="Try a configured AI provider before local conversion (implies assisted).",
+    )
+    convert.add_argument(
+        "--keep-local",
+        action="store_true",
+        help="Lock this conversion to local engines; never send the file to a provider.",
+    )
+    convert.add_argument(
+        "--provider",
+        choices=["google", "openai_compatible", "ollama"],
+        default="",
+        help="Use only this configured provider when AI is needed.",
+    )
+    convert.add_argument("--model", default="", help="Override the configured provider model.")
+    convert.add_argument(
+        "--confirmed-paid",
+        action="store_true",
+        help="Confirm use of a paid model for this conversion.",
     )
     convert.add_argument(
         "--max-pages",
@@ -71,6 +93,17 @@ def build_parser() -> argparse.ArgumentParser:
     cache.add_argument("--clear", action="store_true", help="Delete every cached conversion.")
     cache.set_defaults(func=cmd_cache)
 
+    providers = subparsers.add_parser("providers", help="Show BYOK provider configuration (never keys).")
+    providers.add_argument(
+        "provider",
+        nargs="?",
+        choices=["google", "openai_compatible", "ollama"],
+        help="Limit the output to one provider.",
+    )
+    providers.add_argument("--test", action="store_true", help="Test the selected provider(s) over the network.")
+    providers.add_argument("--models", action="store_true", help="List live models for the selected provider(s).")
+    providers.set_defaults(func=cmd_providers)
+
     doctor = subparsers.add_parser("doctor", help="Check Python, keychain, and optional engines.")
     doctor.add_argument(
         "--keychain-test",
@@ -83,26 +116,46 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_convert(args: argparse.Namespace) -> int:
-    from backend.converters.base import ConversionError, ConversionOptions, UnsupportedFormat
-    from backend.converters.registry import convert_file
+    from backend.converters.base import ConversionError, UnsupportedFormat
     from backend.core import exports
+    from backend.core.ai import convert_with_routing
+    from backend.core.config import read_config
+    from backend.core.providers.base import ProviderError
     from backend.core.tokens import savings_percent
+
+    if args.ai_first and args.keep_local:
+        print("error: --ai-first and --keep-local cannot be used together", file=sys.stderr)
+        return 2
 
     path = Path(args.path)
     if not path.exists():
         print(f"error: file not found: {path}", file=sys.stderr)
         return 2
 
+    config = read_config()
+    mode = args.mode or config.get("mode", "local")
+    if args.ai_first:
+        mode = "assisted"
+
+    from backend.converters.base import ConversionOptions
+
     try:
-        result = convert_file(
+        result = convert_with_routing(
             path,
             ConversionOptions(
-                mode=args.mode,
+                mode=mode,
+                ai_first=args.ai_first,
+                keep_local=args.keep_local,
+                provider=args.provider,
+                model=args.model,
+                confirmed_paid=args.confirmed_paid or args.ai_first,
+                max_file_mb=int(config.get("max_file_mb", 50)),
                 max_pdf_pages=max(1, args.max_pages),
                 ocr_language=args.ocr_language,
             ),
+            config,
         )
-    except (UnsupportedFormat, ConversionError) as exc:
+    except (UnsupportedFormat, ConversionError, ProviderError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -141,6 +194,8 @@ def cmd_convert(args: argparse.Namespace) -> int:
             f"~{result.source_tokens or 0} -> ~{result.markdown_tokens or 0} tokens"
             + (f" ({saved}% smaller)" if saved is not None else "")
         )
+        if result.route == "ai":
+            print(f"AI: {result.provider}/{result.model} | input ~{result.input_tokens or 0} -> output ~{result.output_tokens or 0} tokens")
         for warning in result.warnings:
             print(f"warning: {warning}", file=sys.stderr)
         return 0
@@ -160,6 +215,8 @@ def cmd_convert(args: argparse.Namespace) -> int:
         f"~{result.source_tokens or 0} -> ~{result.markdown_tokens or 0} tokens"
         + (f" ({saved}% smaller)" if saved is not None else "")
     )
+    if result.route == "ai":
+        print(f"AI: {result.provider}/{result.model} | input ~{result.input_tokens or 0} -> output ~{result.output_tokens or 0} tokens")
     for warning in result.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     return 0
@@ -188,6 +245,54 @@ def cmd_cache(args: argparse.Namespace) -> int:
     print(f"Entries: {stats['entries']}")
     print(f"Size:    {stats['bytes']} bytes")
     print(f"Path:    {stats['path']}")
+    return 0
+
+
+def cmd_providers(args: argparse.Namespace) -> int:
+    from backend.core.config import read_config
+    from backend.core.providers.base import ProviderError
+    from backend.core.providers.registry import build_provider, provider_status
+
+    config = read_config()
+    statuses = provider_status(config)
+    if args.provider:
+        statuses = [status for status in statuses if status["id"] == args.provider]
+
+    for status in statuses:
+        state_bits = []
+        state_bits.append("enabled" if status["enabled"] else "disabled")
+        state_bits.append("configured" if status["configured"] else "not configured")
+        if status["key_supported"]:
+            state_bits.append("key saved" if status["has_key"] else "no key")
+        print(f"{status['label']} ({status['id']}): {', '.join(state_bits)}")
+        if status["model"]:
+            print(f"  model: {status['model']}")
+        if status["base_url"]:
+            print(f"  base:  {status['base_url']}")
+        print(f"  capabilities: {', '.join(status['capabilities'])}")
+
+        if not (args.test or args.models):
+            continue
+        provider = build_provider(status["id"], config)
+        if provider is None:
+            continue
+        if args.test:
+            try:
+                ok, detail = provider.test_key()
+            except ProviderError as exc:
+                ok, detail = False, str(exc)
+            print(f"  test: {'ok' if ok else 'failed'} — {detail}")
+        if args.models:
+            try:
+                models = provider.list_models()
+                print(f"  models ({len(models)}):")
+                for model in models[:50]:
+                    print(f"    - {model.id} ({model.tier})")
+            except ProviderError as exc:
+                print(f"  models: unavailable — {exc}")
+                curated = provider.models()
+                if curated:
+                    print(f"  suggested models: {', '.join(model.id for model in curated)}")
     return 0
 
 
