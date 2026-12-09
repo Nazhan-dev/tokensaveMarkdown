@@ -58,6 +58,15 @@ tsm serve
 .venv\Scripts\python -m pytest
 ```
 
+Converter output is pinned by golden files in `tests/golden`. After an
+intentional format change, regenerate and review the diff:
+
+```bat
+set UPDATE_GOLDEN=1
+.venv\Scripts\python -m pytest tests\test_golden.py
+set UPDATE_GOLDEN=
+```
+
 ## What works in M0
 
 - Drag-and-drop upload, queue, live status, and per-job errors.
@@ -115,8 +124,8 @@ The report is written to the app data folder under `output/spike-report.md`
 - The server binds to `127.0.0.1` only.
 - The browser talks to the local backend; API keys never enter the frontend.
 - CSP, `X-Content-Type-Options`, `Referrer-Policy`, and frame denial are set.
-- Uploads are size-capped, MIME/extension sniffed, and written under the app
-  data folder with generated job IDs.
+- Uploads are size-capped, saved under generated job IDs, and checked by
+  extension and content probing before conversion.
 - Deleting a job removes its source and result files.
 
 ## Privacy
