@@ -14,7 +14,20 @@ from . import __version__
 from .api.routes import router
 from .core.config import DEFAULT_PORT, ensure_app_dirs
 
-FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend"
+def _frontend_dir() -> Path:
+    override = os.environ.get("TOKENSAVE_FRONTEND_DIR")
+    if override:
+        return Path(override).expanduser().resolve()
+    # Packaged layout: backend/frontend ships as package data inside the wheel.
+    packaged = Path(__file__).resolve().parent / "frontend"
+    if packaged.exists():
+        return packaged
+    # Source-tree fallback if the app is ever run from a checkout layout where
+    # the assets sit next to the backend package.
+    return Path(__file__).resolve().parents[1] / "frontend"
+
+
+FRONTEND_DIR = _frontend_dir()
 
 
 def create_app() -> FastAPI:

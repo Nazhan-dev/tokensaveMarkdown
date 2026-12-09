@@ -9,11 +9,13 @@ Two modes:
 
 ## Status
 
-**M3 — BYOK AI providers and routing.** PDF, Word, PowerPoint, Excel, HTML,
-and image OCR convert locally, jobs persist in SQLite, and identical files come
-from a content cache. AI-Assisted mode adds Gemini, OpenAI-compatible, and
-Ollama providers with local-first fallback, per-file locks, budgets, and
-keychain-only keys.
+**1.0.0 — M4 complete: packaging, docs, and the final golden corpus.** PDF,
+Word, PowerPoint, Excel, HTML, and image OCR convert locally, jobs persist in
+SQLite, and identical files come from a content cache. AI-Assisted mode adds
+Gemini, OpenAI-compatible, and Ollama providers with local-first fallback,
+per-file locks, budgets, and keychain-only keys. The wheel is self-contained:
+frontend assets ship inside the package, so `pip install` works from a built
+distribution without a source checkout.
 
 ## Why
 
@@ -39,6 +41,18 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -e .
 .venv\Scripts\python -m backend.app
 ```
+
+Or install a built wheel (the UI assets are bundled in the package):
+
+```bat
+python -m pip install build
+python -m build
+python -m pip install dist\tokensave_markdown-1.0.0-py3-none-any.whl
+tokensave-markdown
+```
+
+Both `tsm` and `tokensave-markdown` console scripts are installed. Release
+steps live in [docs/RELEASE.md](docs/RELEASE.md).
 
 The app opens at <http://127.0.0.1:8765>.
 
@@ -73,9 +87,12 @@ tsm serve
 .venv\Scripts\python -m pytest
 ```
 
-Converter output is pinned by golden files in `tests/golden`. Fixtures are
-generated at test time (DOCX, PPTX, XLSX, HTML, and PDF), so the repository
-stays small. After an intentional format change, regenerate and review the diff:
+Converter output is pinned by the golden corpus in `tests/golden`: committed
+inputs with byte-exact expected Markdown for text, TSV, JSONL, YAML, TOML,
+XML, Unicode Markdown, PDF, DOCX, PPTX, XLSX, and HTML, plus expected-error
+fixtures for legacy Office files, archives, and scanned PDFs. Binary fixtures
+are generated with `tools/fixtures.py` (no writer libraries needed for DOCX or
+PDF). After an intentional format change, regenerate and review the diff:
 
 ```bat
 set UPDATE_GOLDEN=1
@@ -83,7 +100,7 @@ set UPDATE_GOLDEN=1
 set UPDATE_GOLDEN=
 ```
 
-## What works in M3
+## What works in 1.0 (M4)
 
 - Drag-and-drop upload, queue, live status, and per-job errors.
 - Text-family conversion: Markdown, plain text, CSV/TSV, JSON/JSONL, XML,
@@ -122,6 +139,14 @@ set UPDATE_GOLDEN=
 - **Route-aware cache** — local and AI results are cached separately; AI entries
   are scoped by provider and model so changing models cannot reuse the wrong
   transcription.
+- **Packaging** — complete wheel/sdist metadata, MIT license, repository URLs,
+  optional-dependency extras (`dev`, `ocr`, `html`, `pdf-layout`, `ebook`),
+  self-contained frontend assets inside the `backend` package, and the
+  `tokensave-markdown` console script alongside `tsm`. See
+  [docs/RELEASE.md](docs/RELEASE.md).
+- **Final golden corpus** — 22 success snapshots plus 4 expected-error cases
+  pinning converter output and actionable failures, with packaging metadata
+  tests that keep the release lean and reproducible.
 - GFM table output with pipe escaping and row/column caps.
 - Rendered and raw Markdown preview, copy, and `.md` download.
 - Token estimate per job (`~source -> ~markdown`) and a savings percentage.
@@ -132,9 +157,10 @@ set UPDATE_GOLDEN=
 - Offline-friendly UI: `marked` and DOMPurify are vendored, not loaded from a CDN.
 - No telemetry and no outbound requests in Local mode.
 
-## Not in M3
+## Not in 1.0
 
-- Desktop packaging and the final golden corpus (M4).
+- A native desktop installer/wrapper; packaging ships the Python wheel/sdist
+  and the `run.bat` source launcher.
 - Legacy binary Office formats (`.doc`, `.ppt`, `.xls`); the app suggests
   saving as the modern extension instead.
 - PDF layout reconstruction and multi-column ordering beyond pdfplumber's
@@ -164,8 +190,8 @@ backend/                 FastAPI app, conversion core, provider adapters
   core/                  config, keychain, probe, history, cache, exports, tokens, ai routing
   core/providers/        Gemini, OpenAI-compatible, and Ollama BYOK adapters
   converters/            text, PDF, Office, HTML, image OCR, registry
-frontend/                vanilla JS UI
-  vendor/                pinned marked + DOMPurify (offline)
+  frontend/              vanilla JS UI, shipped as package data in the wheel
+    vendor/              pinned marked + DOMPurify (offline)
 cli.py                   tsm command line
 scripts/                 doctor, converter spike, sample generator
 tests/                   pytest suite and golden snapshots
@@ -221,8 +247,8 @@ The report is written to the app data folder under `output/spike-report.md`
 - **M1** — PDF/Office/HTML/OCR conversion, durable history, content cache, CLI parity.
 - **M2** — LLM-ready export, chunked export, warnings UI, queue filters, retry.
 - **M3** — BYOK provider layer, two modes, capability routing, budgets.
-- **M4** — packaging, docs, golden test corpus.
+- **M4** — packaging, docs, golden test corpus. *(complete in 1.0.0)*
 
 ## License
 
-TBD.
+MIT. See [LICENSE](LICENSE).

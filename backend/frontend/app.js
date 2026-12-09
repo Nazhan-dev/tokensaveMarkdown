@@ -188,7 +188,7 @@ async function loadJobs() {
 
 function updateSystemUI() {
   const count = state.health?.supported?.length || state.supported.length;
-  $("#format-badge").textContent = count ? `${count} formats` : "M3 local";
+  $("#format-badge").textContent = count ? `${count} formats` : "1.0 local";
   const mode = state.config?.mode || state.health?.mode || "local";
   setMode(mode === "assisted" ? "assisted" : "local");
   if (!state.health) return;

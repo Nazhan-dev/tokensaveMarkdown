@@ -26,7 +26,9 @@ GOLDEN_DIR = Path(__file__).parent / "golden"
 INPUT_DIR = GOLDEN_DIR / "inputs"
 EXPECTED_DIR = GOLDEN_DIR / "expected"
 
-CASES = sorted(INPUT_DIR.glob("*")) if INPUT_DIR.exists() else []
+CASES = (
+    sorted(path for path in INPUT_DIR.glob("*") if path.is_file()) if INPUT_DIR.exists() else []
+)
 
 
 @pytest.mark.parametrize("source", CASES, ids=lambda path: path.name)

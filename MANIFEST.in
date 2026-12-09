@@ -1,0 +1,9 @@
+include README.md LICENSE CHANGELOG.md requirements.txt requirements-dev.txt requirements-optional.txt
+graft backend/frontend
+graft tests/golden
+graft samples
+global-exclude *.py[cod]
+global-exclude __pycache__
+prune .venv
+prune dist
+prune build
