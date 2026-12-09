@@ -66,6 +66,7 @@ def default_config(paths: AppPaths | None = None) -> dict[str, Any]:
             "cache": True,
             "max_pdf_pages": 200,
             "ocr_language": "eng",
+            "chunk_tokens": 2000,
         },
         "ai": {
             "enabled": False,
@@ -102,7 +103,7 @@ def read_config() -> dict[str, Any]:
     if not paths.config.exists():
         return config
     try:
-        loaded = json.loads(paths.config.read_text(encoding="utf-8"))
+        loaded = json.loads(paths.config.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
         return config
     if isinstance(loaded, dict):

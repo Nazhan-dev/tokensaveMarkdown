@@ -73,6 +73,9 @@ class Job:
             "result_ready": self.status == "done",
             "result_url": f"/api/jobs/{self.id}/result.md",
             "download_url": f"/api/jobs/{self.id}/download",
+            "export_llm_url": f"/api/jobs/{self.id}/export/llm.md",
+            "export_chunks_url": f"/api/jobs/{self.id}/export/chunks.zip",
+            "chunks_url": f"/api/jobs/{self.id}/export/chunks",
         }
 
 

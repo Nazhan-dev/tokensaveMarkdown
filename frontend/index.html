@@ -70,7 +70,7 @@
             <h1 id="convert-title">Convert</h1>
             <p class="panel-sub">Local conversion. Zero tokens by default.</p>
           </div>
-          <span class="badge" id="format-badge">M1 local</span>
+          <span class="badge" id="format-badge">M2 local</span>
         </div>
 
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose files to convert">
@@ -92,6 +92,13 @@
           <button type="button" class="link-btn" id="clear-finished">Clear finished</button>
         </div>
 
+        <div class="queue-filters" id="queue-filters" role="group" aria-label="Filter queue">
+          <button type="button" class="filter-btn is-active" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="filter-btn" data-filter="working" aria-pressed="false">Working</button>
+          <button type="button" class="filter-btn" data-filter="ready" aria-pressed="false">Ready</button>
+          <button type="button" class="filter-btn" data-filter="failed" aria-pressed="false">Failed</button>
+        </div>
+
         <div id="queue" class="queue" aria-live="polite"></div>
         <div id="queue-empty" class="empty-state">No files yet. Drop one above to start.</div>
       </section>
@@ -104,6 +111,8 @@
           </div>
           <div class="preview-actions" id="preview-actions" hidden>
             <button type="button" class="btn btn-ghost" id="copy-md">Copy</button>
+            <a class="btn btn-ghost" id="download-llm" href="#" download>LLM .md</a>
+            <a class="btn btn-ghost" id="download-chunks" href="#" download>Chunks .zip</a>
             <a class="btn btn-primary" id="download-md" href="#" download>Download .md</a>
           </div>
         </div>
@@ -163,6 +172,13 @@
           <div class="setting-row muted"><span>OpenAI-compatible</span><span class="tag">M3</span></div>
           <div class="setting-row muted"><span>Ollama</span><span class="tag">M3</span></div>
           <p class="hint">Bring your own key: Gemini free tier, OpenRouter/Groq through a compatible base URL, or local Ollama.</p>
+        </section>
+
+        <section class="setting-group">
+          <h3>Exports</h3>
+          <div class="kv"><span>LLM profile</span><span>YAML frontmatter</span></div>
+          <div class="kv"><span>Chunk budget</span><span id="chunk-budget">—</span></div>
+          <p class="hint">Chunked exports split on headings and paragraphs. Change the default with <code>conversion.chunk_tokens</code> in the config file.</p>
         </section>
 
         <section class="setting-group">

@@ -43,6 +43,23 @@ def build_parser() -> argparse.ArgumentParser:
         default="eng",
         help="Tesseract language for scanned pages and images (default eng).",
     )
+    convert.add_argument(
+        "--profile",
+        choices=["raw", "llm"],
+        default="raw",
+        help="raw keeps the converted Markdown; llm adds metadata frontmatter.",
+    )
+    convert.add_argument(
+        "--chunks",
+        action="store_true",
+        help="Write token-bounded chunks plus an index instead of one file.",
+    )
+    convert.add_argument(
+        "--chunk-tokens",
+        type=int,
+        default=2000,
+        help="Token budget per chunk when --chunks is used (default 2000).",
+    )
     convert.set_defaults(func=cmd_convert)
 
     serve = subparsers.add_parser("serve", help="Run the local web app.")
@@ -68,6 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
 def cmd_convert(args: argparse.Namespace) -> int:
     from backend.converters.base import ConversionError, ConversionOptions, UnsupportedFormat
     from backend.converters.registry import convert_file
+    from backend.core import exports
     from backend.core.tokens import savings_percent
 
     path = Path(args.path)
@@ -91,14 +109,51 @@ def cmd_convert(args: argparse.Namespace) -> int:
     if args.output:
         output = Path(args.output)
     else:
-        output = path.with_suffix(".md")
+        suffix = ".llm.md" if args.profile == "llm" else ".md"
+        output = path.with_suffix(suffix)
         if output.resolve() == path.resolve():
-            output = path.with_name(f"{path.stem}.converted.md")
+            output = path.with_name(f"{path.stem}.converted{suffix}")
 
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(result.markdown, encoding="utf-8")
+    meta = exports.ExportMeta(
+        title=str(result.title or path.stem),
+        source_name=path.name,
+        extension=path.suffix,
+        engine=result.engine,
+    )
 
     saved = savings_percent(result.source_tokens, result.markdown_tokens)
+
+    if args.chunks:
+        try:
+            files, chunks = exports.build_chunk_files(
+                meta, result.markdown, args.chunk_tokens
+            )
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        directory = output if args.output else path.with_name(f"{path.stem}.chunks")
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, content in files.items():
+            (directory / name).write_text(content, encoding="utf-8", newline="\n")
+        print(f"Converted {path} -> {directory} ({len(chunks)} chunk{'s' if len(chunks) != 1 else ''})")
+        print(
+            f"Engine: {result.engine} | "
+            f"~{result.source_tokens or 0} -> ~{result.markdown_tokens or 0} tokens"
+            + (f" ({saved}% smaller)" if saved is not None else "")
+        )
+        for warning in result.warnings:
+            print(f"warning: {warning}", file=sys.stderr)
+        return 0
+
+    markdown = (
+        exports.build_llm_markdown(meta, result.markdown)
+        if args.profile == "llm"
+        else result.markdown
+    )
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(markdown, encoding="utf-8", newline="\n")
+
     print(f"Converted {path} -> {output}")
     print(
         f"Engine: {result.engine} | "

@@ -5,17 +5,23 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 
 from .. import __version__
 from ..converters.base import ConversionOptions
 from ..converters.registry import get_converters, supported_extensions
-from ..core import cache, keychain
+from ..core import cache, exports, keychain
 from ..core.capabilities import capabilities
 from ..core.config import ensure_app_dirs, public_config, read_config
 from ..core.history import count as history_count
@@ -47,6 +53,7 @@ def health() -> dict:
         "limits": {
             "max_file_mb": int(config.get("max_file_mb", 50)),
             "max_pdf_pages": int(conversion.get("max_pdf_pages", 200)),
+            "chunk_tokens": int(conversion.get("chunk_tokens", exports.DEFAULT_CHUNK_TOKENS)),
         },
         "ai_ready": False,
     }
@@ -141,13 +148,7 @@ async def create_job(file: UploadFile = File(...)) -> dict:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
-    options = ConversionOptions(
-        mode=str(config.get("mode", "local")),
-        max_file_mb=max_mb,
-        max_pdf_pages=int(config.get("conversion", {}).get("max_pdf_pages", 200)),
-        ocr_language=str(config.get("conversion", {}).get("ocr_language", "eng")),
-        cache=bool(config.get("conversion", {}).get("cache", True)),
-    )
+    options = _conversion_options(config)
     job = Job(
         id=job_id,
         filename=display_name,
@@ -201,6 +202,87 @@ def download(job_id: str) -> FileResponse:
     )
 
 
+@router.get("/jobs/{job_id}/export/llm.md", response_class=PlainTextResponse)
+def export_llm(job_id: str) -> PlainTextResponse:
+    job = _require_job(job_id)
+    body = _result_path(job).read_text(encoding="utf-8")
+    text = exports.build_llm_markdown(exports.meta_from_job(job), body)
+    return PlainTextResponse(
+        text,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": _attachment(_export_name(job, "llm.md")),
+        },
+    )
+
+
+@router.get("/jobs/{job_id}/export/chunks")
+def export_chunk_info(job_id: str, max_tokens: int | None = None) -> dict:
+    job = _require_job(job_id)
+    body = _result_path(job).read_text(encoding="utf-8")
+    config = read_config()
+    budget = _chunk_budget(config, max_tokens)
+    return exports.chunk_summary(exports.meta_from_job(job), body, budget)
+
+
+@router.get("/jobs/{job_id}/export/chunks.zip")
+def export_chunks(job_id: str, max_tokens: int | None = None) -> Response:
+    job = _require_job(job_id)
+    body = _result_path(job).read_text(encoding="utf-8")
+    config = read_config()
+    budget = _chunk_budget(config, max_tokens)
+    try:
+        data, chunks = exports.build_chunks_zip(exports.meta_from_job(job), body, budget)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": _attachment(_export_name(job, "chunks.zip")),
+            "X-Chunk-Count": str(len(chunks)),
+        },
+    )
+
+
+@router.post("/jobs/{job_id}/retry", status_code=202)
+async def retry_job(job_id: str) -> dict:
+    job = _require_job(job_id)
+    if job.status in {"queued", "running"}:
+        raise HTTPException(status_code=409, detail="This conversion is already running.")
+
+    source_path = job.directory / f"source{job.extension}"
+    if not source_path.exists():
+        raise HTTPException(
+            status_code=409,
+            detail="The original file is no longer available. Upload it again.",
+        )
+
+    config = read_config()
+    options = _conversion_options(config)
+
+    job.status = "queued"
+    job.error = None
+    job.warnings = []
+    job.engine = None
+    job.method = None
+    job.title = None
+    job.source_tokens = None
+    job.markdown_tokens = None
+    job.cached = False
+    job.finished_at = None
+    job.result_path = None
+    store.save(job)
+
+    task = asyncio.create_task(run_job(job, source_path, options))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return job.public()
+
+
 @router.delete("/jobs/{job_id}")
 def delete_job(job_id: str) -> dict:
     job = _require_job(job_id)
@@ -239,6 +321,23 @@ def _require_job(job_id: str) -> Job:
     return job
 
 
+def _conversion_options(config: dict) -> ConversionOptions:
+    conversion = config.get("conversion", {})
+    return ConversionOptions(
+        mode=str(config.get("mode", "local")),
+        max_file_mb=int(config.get("max_file_mb", 50)),
+        max_pdf_pages=int(conversion.get("max_pdf_pages", 200)),
+        ocr_language=str(conversion.get("ocr_language", "eng")),
+        cache=bool(conversion.get("cache", True)),
+    )
+
+
+def _chunk_budget(config: dict, requested: int | None) -> int:
+    conversion = config.get("conversion", {})
+    fallback = int(conversion.get("chunk_tokens", exports.DEFAULT_CHUNK_TOKENS))
+    return exports.clamp_chunk_tokens(requested if requested is not None else fallback)
+
+
 def _result_path(job: Job) -> Path:
     if job.status != "done" or job.result_path is None or not job.result_path.exists():
         raise HTTPException(status_code=409, detail="Conversion is not finished.")
@@ -255,3 +354,12 @@ def _safe_suffix(filename: str) -> str:
 def _download_name(filename: str) -> str:
     stem = Path(filename).stem.strip()[:80] or "converted"
     return f"{stem}.md"
+
+
+def _export_name(job: Job, suffix: str) -> str:
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", Path(job.filename).stem).strip("-")
+    return f"{stem or 'converted'}.{suffix}"
+
+
+def _attachment(filename: str) -> str:
+    return f'attachment; filename="{filename}"'

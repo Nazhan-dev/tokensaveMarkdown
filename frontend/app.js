@@ -11,12 +11,14 @@ const state = {
   selectedId: null,
   rawMarkdown: "",
   tab: "rendered",
+  filter: "all",
   watchers: new Map(),
 };
 
 const icons = {
   eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.6"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6.5 7l.8 12h9.4l.8-12"/><path d="M10 11v4M14 11v4"/></svg>',
+  retry: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></svg>',
 };
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -75,6 +77,9 @@ function bindEvents() {
   $("#clear-finished").addEventListener("click", clearFinished);
   $("#cache-clear").addEventListener("click", clearCache);
   $("#copy-md").addEventListener("click", copyMarkdown);
+  $$(".filter-btn").forEach((button) => {
+    button.addEventListener("click", () => setFilter(button.dataset.filter));
+  });
   $$(".tab").forEach((tab) => {
     tab.addEventListener("click", () => setTab(tab.dataset.tab));
   });
@@ -185,7 +190,8 @@ async function uploadFile(file) {
 
   const job = await response.json();
   upsertJob(job);
-  renderQueue();
+  if (state.filter !== "all") setFilter("all");
+  else renderQueue();
   watchJob(job.id);
   if (!state.selectedId) selectJob(job.id);
   return job;
@@ -274,18 +280,47 @@ async function fetchJob(jobId) {
 
 /* Queue rendering */
 
+const FILTER_LABELS = { all: "All", working: "Working", ready: "Ready", failed: "Failed" };
+
+function matchesFilter(job, filter) {
+  if (filter === "ready") return job.status === "done";
+  if (filter === "failed") return job.status === "error";
+  if (filter === "working") return job.status === "queued" || job.status === "running";
+  return true;
+}
+
+function setFilter(filter) {
+  state.filter = FILTER_LABELS[filter] ? filter : "all";
+  $$(".filter-btn").forEach((button) => {
+    const active = button.dataset.filter === state.filter;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  renderQueue();
+}
+
 function renderQueue() {
   const queue = $("#queue");
   const empty = $("#queue-empty");
-  $("#queue-count").textContent = String(state.jobs.length);
+  const visible = state.jobs.filter((job) => matchesFilter(job, state.filter));
 
-  empty.hidden = state.jobs.length > 0;
-  if (!state.jobs.length) {
+  $("#queue-count").textContent = String(visible.length);
+  $$(".filter-btn").forEach((button) => {
+    const filter = button.dataset.filter;
+    const count = state.jobs.filter((job) => matchesFilter(job, filter)).length;
+    button.textContent = `${FILTER_LABELS[filter] || "All"} ${count}`;
+  });
+
+  empty.hidden = visible.length > 0;
+  if (!visible.length) {
+    empty.textContent = state.jobs.length
+      ? `No ${FILTER_LABELS[state.filter].toLowerCase()} files.`
+      : "No files yet. Drop one above to start.";
     queue.innerHTML = "";
     return;
   }
 
-  queue.innerHTML = state.jobs.map(jobCard).join("");
+  queue.innerHTML = visible.map(jobCard).join("");
 }
 
 function jobCard(job) {
@@ -308,12 +343,20 @@ function jobCard(job) {
   if (job.error) {
     note = `<div class="job-error">${escapeHtml(job.error)}</div>`;
   } else if (job.warnings?.length) {
-    const extra = job.warnings.length > 1 ? ` +${job.warnings.length - 1}` : "";
-    note = `<div class="job-warn" title="${escapeHtml(job.warnings.join(" | "))}">${escapeHtml(job.warnings[0])}${extra}</div>`;
+    const label = `${job.warnings.length} warning${job.warnings.length === 1 ? "" : "s"}`;
+    note = `
+      <details class="job-warnings">
+        <summary>${label}</summary>
+        <ul>${job.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join("")}</ul>
+      </details>
+    `;
   }
 
   const previewButton = job.status === "done"
     ? `<button type="button" class="icon-btn js-preview" title="Preview" aria-label="Preview ${escapeHtml(job.filename)}">${icons.eye}</button>`
+    : "";
+  const retryButton = job.status === "error"
+    ? `<button type="button" class="icon-btn js-retry" title="Retry" aria-label="Retry ${escapeHtml(job.filename)}">${icons.retry}</button>`
     : "";
 
   return `
@@ -330,6 +373,7 @@ function jobCard(job) {
       </div>
       <div class="job-end">
         ${previewButton}
+        ${retryButton}
         <button type="button" class="icon-btn js-remove" title="Remove" aria-label="Remove ${escapeHtml(job.filename)}">${icons.trash}</button>
       </div>
     </article>
@@ -349,6 +393,14 @@ function onQueueClick(event) {
   if (event.target.closest(".js-preview")) {
     event.stopPropagation();
     selectJob(id);
+    return;
+  }
+  if (event.target.closest(".js-retry")) {
+    event.stopPropagation();
+    retryJob(id);
+    return;
+  }
+  if (event.target.closest("details")) {
     return;
   }
   selectJob(id);
@@ -395,10 +447,18 @@ async function loadPreview(job) {
     $("#preview-meta").innerHTML = previewMeta(job);
     $("#markdown-body").innerHTML = renderMarkdown(markdown);
     $("#raw-body").textContent = markdown;
+
+    const stem = stripExtension(job.filename);
     $("#download-md").href = job.download_url || `/api/jobs/${job.id}/download`;
-    $("#download-md").setAttribute("download", `${stripExtension(job.filename)}.md`);
+    $("#download-md").setAttribute("download", `${stem}.md`);
+    $("#download-llm").href = job.export_llm_url || `/api/jobs/${job.id}/export/llm.md`;
+    $("#download-llm").setAttribute("download", `${stem}.llm.md`);
+    $("#download-chunks").href = job.export_chunks_url || `/api/jobs/${job.id}/export/chunks.zip`;
+    $("#download-chunks").setAttribute("download", `${stem}.chunks.zip`);
+
     hardenLinks();
     setTab(state.tab);
+    updateChunkInfo(job);
   } catch (error) {
     renderErrorPreview({ ...job, error: error.message });
   }
@@ -457,6 +517,7 @@ function previewMeta(job) {
   if (job.savings_pct != null) {
     chips.push(`<span class="chip chip-good">${Math.round(job.savings_pct)}% smaller</span>`);
   }
+  chips.push('<span class="chip" id="chunk-chip" hidden></span>');
   if (job.warnings?.length) {
     chips.push(
       `<span class="chip chip-warn">${job.warnings.length} warning${job.warnings.length === 1 ? "" : "s"}</span>`
@@ -468,6 +529,24 @@ function previewMeta(job) {
     : "";
 
   return `<div class="chips">${chips.join("")}</div>${warnings}`;
+}
+
+async function updateChunkInfo(job) {
+  const chip = $("#chunk-chip");
+  if (!chip) return;
+  chip.hidden = true;
+
+  try {
+    const response = await fetch(job.chunks_url || `/api/jobs/${job.id}/export/chunks`, { cache: "no-store" });
+    if (!response.ok) return;
+    const info = await response.json();
+    if (state.selectedId !== job.id || !info.parts) return;
+    chip.textContent = `${info.parts} chunk${info.parts === 1 ? "" : "s"} · ~${fmtTokens(info.total_tokens)} tokens`;
+    chip.title = `Chunks fit about ${info.max_tokens} tokens each.`;
+    chip.hidden = false;
+  } catch {
+    /* chunk stats are optional */
+  }
 }
 
 function renderMarkdown(markdown) {
@@ -508,6 +587,22 @@ async function copyMarkdown() {
 }
 
 /* Job actions */
+
+async function retryJob(jobId) {
+  const response = await fetch(`/api/jobs/${jobId}/retry`, { method: "POST" });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    toast(payload.detail || "Could not retry this job.", "error");
+    return;
+  }
+
+  const job = await response.json();
+  upsertJob(job);
+  setFilter("all");
+  watchJob(job.id);
+  selectJob(job.id);
+  toast(`Retrying ${job.filename}…`, "info");
+}
 
 async function removeJob(jobId) {
   const job = state.jobs.find((item) => item.id === jobId);
@@ -595,6 +690,10 @@ function populateSettings() {
   const status = $("#keychain-status");
   status.textContent = ready ? "available" : "unavailable";
   status.className = ready ? "status-ok" : "status-bad";
+  const budget = state.health?.limits?.chunk_tokens;
+  $("#chunk-budget").textContent = budget
+    ? `~${Number(budget).toLocaleString("en-US")} tokens`
+    : "~2,000 tokens";
   applyCacheStats(state.health?.cache, state.health?.history);
   refreshStorage();
 }

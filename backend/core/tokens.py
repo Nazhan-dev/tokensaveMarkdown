@@ -1,7 +1,7 @@
 """Token estimates and savings math.
 
 These are deliberately tokenizer-free estimates so the app works offline.
-M1 can swap in a bundled tokenizer without changing callers.
+A real tokenizer can be plugged in later without changing callers.
 """
 
 from __future__ import annotations

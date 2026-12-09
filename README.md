@@ -9,10 +9,10 @@ Two modes:
 
 ## Status
 
-**M1 — document engines, history, and cache.** PDF, Word, PowerPoint, Excel,
-HTML, and image OCR now convert locally. Every job is saved to a local SQLite
-history, and identical files are served from a content-addressed cache. The AI
-provider layer arrives in M3.
+**M2 — LLM exports and queue controls.** PDF, Word, PowerPoint, Excel, HTML,
+and image OCR convert locally, jobs persist in SQLite, and identical files come
+from a content cache. Finished files can now be exported as LLM-ready Markdown
+or token-bounded chunks. The AI provider layer arrives in M3.
 
 ## Why
 
@@ -49,6 +49,8 @@ tsm doctor
 tsm doctor --keychain-test
 tsm convert samples\hello.txt -o out\hello.md
 tsm convert report.pdf --max-pages 40 --ocr-language eng
+tsm convert report.pdf --profile llm
+tsm convert report.pdf --chunks --chunk-tokens 1500
 tsm cache
 tsm cache --clear
 tsm serve
@@ -74,7 +76,7 @@ set UPDATE_GOLDEN=1
 set UPDATE_GOLDEN=
 ```
 
-## What works in M1
+## What works in M2
 
 - Drag-and-drop upload, queue, live status, and per-job errors.
 - Text-family conversion: Markdown, plain text, CSV/TSV, JSON/JSONL, XML,
@@ -87,28 +89,37 @@ set UPDATE_GOLDEN=
 - **Excel (.xlsx)** — one GFM table per sheet, with row/column caps.
 - **HTML** — readable article text through MarkItDown, with title detection.
 - **Images** — PNG/JPEG/WebP/BMP/TIFF text through local Tesseract OCR.
+- **LLM-ready export** — `LLM .md` adds small YAML frontmatter (title, source,
+  format, engine, token estimate, warnings) and leaves the converted body intact.
+- **Chunked export** — `Chunks .zip` splits the result on headings, paragraphs,
+  and code blocks into token-bounded parts, with an `index.md` table of contents.
+  The budget defaults to ~2000 tokens and is configurable
+  (`conversion.chunk_tokens`) or per request (`?max_tokens=`).
+- **Warnings UI** — queue cards expand to show every warning; the preview lists
+  them above the content.
+- **Queue filters** — All / Working / Ready / Failed, with live counts.
+- **Retry** — failed jobs can be re-run while their source file is still present.
 - GFM table output with pipe escaping and row/column caps.
 - Rendered and raw Markdown preview, copy, and `.md` download.
 - Token estimate per job (`~source -> ~markdown`) and a savings percentage.
-- **Durable history** — jobs survive restarts, stored in `tokensave.db`.
-- **Content cache** — a file is converted once per extension and options;
-  later uploads of the same bytes are marked `CACHED` and finish instantly.
-  Cache hits and size are visible in Settings and can be cleared there.
+- Durable history in `tokensave.db` and a content-addressed cache. Cache hits
+  and size are visible in Settings and can be cleared there.
 - OS keychain round-trip check from Settings.
 - Local environment doctor and converter spike report.
 - Offline-friendly UI: `marked` and DOMPurify are vendored, not loaded from a CDN.
 - No telemetry and no outbound requests in Local mode.
 
-## Not in M1
+## Not in M2
 
 - AI provider setup and the two-mode router (M3). The UI shows the mode switch
   and provider slots now, disabled, so the shape is visible.
-- Audio/video transcription and the export profiles (`llm.md`, chunks).
+- Audio/video transcription.
 - Legacy binary Office formats (`.doc`, `.ppt`, `.xls`); the app suggests
   saving as the modern extension instead.
 - PDF layout reconstruction and multi-column ordering beyond pdfplumber's
   text and table extraction.
 - OCR for PDFs is capped per job to keep conversion predictable.
+- Desktop packaging and the final golden corpus (M4).
 
 ## Conversion engines
 
@@ -129,8 +140,8 @@ fallback and comparison engine.
 
 ```text
 backend/                 FastAPI app, conversion core, provider adapters
-  api/routes.py          uploads, jobs, SSE progress, preview, download
-  core/                  config, keychain, probe, history, cache, tokens
+  api/routes.py          uploads, jobs, SSE progress, exports, retry, download
+  core/                  config, keychain, probe, history, cache, exports, tokens
   core/providers/        provider contracts (adapters arrive in M3)
   converters/            text, PDF, Office, HTML, image OCR, registry
 frontend/                vanilla JS UI
@@ -180,7 +191,7 @@ The report is written to the app data folder under `output/spike-report.md`
 
 - **M0** — scaffold, local text slice, preview/export, keychain check, converter spike.
 - **M1** — PDF/Office/HTML/OCR conversion, durable history, content cache, CLI parity.
-- **M2** — queue polish, export profiles (`llm.md`, chunks), warnings UI.
+- **M2** — LLM-ready export, chunked export, warnings UI, queue filters, retry.
 - **M3** — BYOK provider layer, two modes, capability routing, budgets.
 - **M4** — packaging, docs, golden test corpus.
 
