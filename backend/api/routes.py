@@ -1,0 +1,222 @@
+"""HTTP routes for uploads, jobs, previews, and downloads."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import shutil
+from pathlib import Path
+from typing import AsyncIterator
+
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+
+from .. import __version__
+from ..converters.base import ConversionOptions
+from ..converters.registry import get_converters
+from ..core import keychain
+from ..core.config import ensure_app_dirs, public_config, read_config
+from ..core.jobs import Job, JobStore, new_job_id, run_job
+from ..core.probe import supported_extensions
+
+router = APIRouter(prefix="/api")
+store = JobStore()
+_background: set[asyncio.Task] = set()
+
+
+@router.get("/health")
+def health() -> dict:
+    paths = ensure_app_dirs()
+    config = read_config()
+    return {
+        "status": "ok",
+        "version": __version__,
+        "mode": config.get("mode", "local"),
+        "app_dir": str(paths.root),
+        "keychain": {
+            "backend": keychain.backend_name(),
+            "available": keychain.available(),
+        },
+        "supported": supported_extensions(),
+        "ai_ready": False,
+    }
+
+
+@router.get("/config")
+def get_config() -> dict:
+    return public_config()
+
+
+@router.get("/converters")
+def converters() -> dict:
+    return {
+        "extensions": supported_extensions(),
+        "converters": [converter.name for converter in get_converters()],
+        "ai_ready": False,
+    }
+
+
+@router.post("/system/keychain-test")
+async def keychain_test() -> dict:
+    return await asyncio.to_thread(keychain.self_test)
+
+
+@router.get("/jobs")
+def list_jobs() -> dict:
+    return {"jobs": [job.public() for job in store.all()]}
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str) -> dict:
+    return _require_job(job_id).public()
+
+
+@router.post("/jobs", status_code=202)
+async def create_job(file: UploadFile = File(...)) -> dict:
+    paths = ensure_app_dirs()
+    config = read_config()
+    max_mb = int(config.get("max_file_mb", 50))
+    max_bytes = max_mb * 1024 * 1024
+
+    job_id = new_job_id()
+    job_dir = paths.jobs / job_id
+    job_dir.mkdir(parents=True, exist_ok=False)
+
+    display_name = Path(file.filename or "file").name or "file"
+    source_path = job_dir / f"source{_safe_suffix(display_name)}"
+    hasher = hashlib.sha256()
+    size = 0
+
+    try:
+        with source_path.open("wb") as handle:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ValueError(f"File is larger than the {max_mb} MB limit.")
+                hasher.update(chunk)
+                handle.write(chunk)
+    except ValueError as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - convert to an HTTP error
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Upload failed: {exc}") from exc
+    finally:
+        await file.close()
+
+    if size == 0:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+
+    options = ConversionOptions(
+        mode=str(config.get("mode", "local")),
+        max_file_mb=max_mb,
+    )
+    job = Job(
+        id=job_id,
+        filename=display_name,
+        size=size,
+        sha256=hasher.hexdigest(),
+        extension=source_path.suffix,
+        directory=job_dir,
+    )
+    store.create(job)
+
+    task = asyncio.create_task(run_job(job, source_path, options))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+    return job.public()
+
+
+@router.get("/jobs/{job_id}/events")
+async def job_events(job_id: str) -> StreamingResponse:
+    _require_job(job_id)
+    return StreamingResponse(
+        _event_stream(job_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/jobs/{job_id}/result.md", response_class=PlainTextResponse)
+def get_result(job_id: str) -> PlainTextResponse:
+    job = _require_job(job_id)
+    result_path = _result_path(job)
+    return PlainTextResponse(
+        result_path.read_text(encoding="utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/jobs/{job_id}/download")
+def download(job_id: str) -> FileResponse:
+    job = _require_job(job_id)
+    result_path = _result_path(job)
+    return FileResponse(
+        result_path,
+        media_type="text/markdown",
+        filename=_download_name(job.filename),
+    )
+
+
+@router.delete("/jobs/{job_id}")
+def delete_job(job_id: str) -> dict:
+    job = _require_job(job_id)
+    if job.status in {"queued", "running"}:
+        raise HTTPException(status_code=409, detail="Wait for the conversion to finish.")
+    store.delete(job_id)
+    shutil.rmtree(job.directory, ignore_errors=True)
+    return {"deleted": True}
+
+
+async def _event_stream(job_id: str) -> AsyncIterator[str]:
+    last: str | None = None
+    while True:
+        job = store.get(job_id)
+        if job is None:
+            yield "event: end\ndata: {}\n\n"
+            return
+
+        payload = job.public()
+        serialized = json.dumps(payload)
+        if serialized != last:
+            yield f"data: {serialized}\n\n"
+            last = serialized
+
+        if job.status in {"done", "error"}:
+            yield "event: end\ndata: {}\n\n"
+            return
+
+        await asyncio.sleep(0.25)
+
+
+def _require_job(job_id: str) -> Job:
+    job = store.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job
+
+
+def _result_path(job: Job) -> Path:
+    if job.status != "done" or job.result_path is None or not job.result_path.exists():
+        raise HTTPException(status_code=409, detail="Conversion is not finished.")
+    return job.result_path
+
+
+def _safe_suffix(filename: str) -> str:
+    suffix = Path(filename).suffix.lower()
+    if not suffix or len(suffix) > 12 or not suffix.lstrip(".").isalnum():
+        return ".bin"
+    return suffix
+
+
+def _download_name(filename: str) -> str:
+    stem = Path(filename).stem.strip()[:80] or "converted"
+    return f"{stem}.md"

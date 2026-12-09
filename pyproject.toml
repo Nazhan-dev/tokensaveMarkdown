@@ -1,0 +1,26 @@
+[project]
+name = "tokensave-markdown"
+version = "0.1.0"
+description = "Local-first document to Markdown converter that saves AI tokens."
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+tsm = "cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["cli"]
+
+[tool.setuptools.packages.find]
+include = ["backend*"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,6 @@
+TokenSave Markdown M0
+
+This is a plain text sample. It exercises the text converter, token estimate,
+preview, and download flow.
+
+The next milestone adds PDF, Office, HTML, and OCR conversion.

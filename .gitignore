@@ -12,7 +12,9 @@ env/
 
 # App runtime data
 output/
+out/
 cache/
+samples/generated/
 *.db
 *.sqlite3
 config.local.json

@@ -1,0 +1,7 @@
+# Optional engines for later milestones and the converter spike.
+# Install with: .venv\Scripts\python -m pip install -r requirements-optional.txt
+docling>=2.0
+pytesseract>=0.3.13
+Pillow>=10.4
+trafilatura>=1.12
+ebooklib>=0.18

@@ -1,0 +1,120 @@
+"""Environment checks used by ``tsm doctor`` and ``scripts/check_env.py``."""
+
+from __future__ import annotations
+
+import importlib.util
+import platform
+import shutil
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import keychain
+from .config import ensure_app_dirs
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    ok: bool
+    detail: str
+    required: bool = True
+
+
+OPTIONAL_MODULES = [
+    ("markitdown", "MarkItDown"),
+    ("docling", "Docling (PDF layout)"),
+    ("fitz", "PyMuPDF"),
+    ("pptx", "python-pptx"),
+    ("openpyxl", "openpyxl"),
+    ("trafilatura", "Trafilatura (HTML)"),
+    ("pytesseract", "pytesseract (OCR)"),
+    ("ebooklib", "EbookLib"),
+]
+
+OPTIONAL_BINARIES = [
+    ("tesseract", "Tesseract OCR"),
+    ("pandoc", "Pandoc"),
+    ("soffice", "LibreOffice"),
+    ("ffmpeg", "FFmpeg"),
+]
+
+
+def run_checks(keychain_test: bool = False) -> list[Check]:
+    checks: list[Check] = []
+
+    python_ok = sys.version_info >= (3, 11)
+    checks.append(
+        Check(
+            "Python >= 3.11",
+            python_ok,
+            platform.python_version(),
+        )
+    )
+
+    paths = ensure_app_dirs()
+    writable = False
+    probe = paths.root / ".write-test"
+    try:
+        probe.write_text("ok", encoding="utf-8")
+        writable = probe.read_text(encoding="utf-8") == "ok"
+        probe.unlink(missing_ok=True)
+    except OSError:
+        writable = False
+    checks.append(Check("App data folder", writable, str(paths.root)))
+
+    backend = keychain.backend_name()
+    checks.append(
+        Check(
+            "Keychain backend",
+            keychain.available(),
+            backend,
+            required=False,
+        )
+    )
+    if keychain_test:
+        result = keychain.self_test()
+        checks.append(
+            Check(
+                "Keychain round-trip",
+                bool(result["ok"]),
+                str(result["error"] or "stored, read, and deleted a test secret"),
+            )
+        )
+
+    for module, label in OPTIONAL_MODULES:
+        exists = importlib.util.find_spec(module) is not None
+        checks.append(
+            Check(
+                label,
+                exists,
+                "installed" if exists else "optional, not installed",
+                required=module == "markitdown",
+            )
+        )
+
+    for binary, label in OPTIONAL_BINARIES:
+        found = shutil.which(binary)
+        checks.append(
+            Check(
+                label,
+                bool(found),
+                found or "optional, not on PATH",
+                required=False,
+            )
+        )
+
+    return checks
+
+
+def format_report(checks: list[Check]) -> str:
+    lines: list[str] = []
+    for check in checks:
+        if check.ok:
+            mark = "[ok]"
+        elif check.required:
+            mark = "[!!]"
+        else:
+            mark = "[--]"
+        lines.append(f"{mark:5} {check.name:<26} {check.detail}")
+    return "\n".join(lines)
