@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.converters.base import ConversionOptions, UnsupportedFormat
+from backend.converters.base import ConversionError, ConversionOptions, UnsupportedFormat
 from backend.converters.registry import convert_file
 from backend.core.tokens import savings_percent
 
@@ -77,7 +77,7 @@ def test_textual_pdf_is_not_treated_as_plain_text(tmp_path: Path) -> None:
     source = tmp_path / "drawing.pdf"
     source.write_text("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n", encoding="utf-8")
 
-    with pytest.raises(UnsupportedFormat, match="PDF"):
+    with pytest.raises((UnsupportedFormat, ConversionError)):
         convert_file(source, ConversionOptions())
 
 
@@ -85,7 +85,7 @@ def test_image_with_text_bytes_is_not_treated_as_plain_text(tmp_path: Path) -> N
     source = tmp_path / "logo.png"
     source.write_text("not really a png\n", encoding="utf-8")
 
-    with pytest.raises(UnsupportedFormat, match="Image"):
+    with pytest.raises(ConversionError, match="OCR"):
         convert_file(source, ConversionOptions())
 
 

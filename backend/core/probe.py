@@ -1,7 +1,7 @@
 """Cheap, local file probing.
 
 The probe answers "what is this?" before any converter or AI call runs.
-M1 will add text-density, table, and scan detection for PDFs.
+Extension wins over content, so an ASCII-looking PDF is still a PDF.
 """
 
 from __future__ import annotations
@@ -34,9 +34,9 @@ TEXT_EXTENSIONS = (
 )
 
 # Extensions that own a format no text converter may claim, even when the bytes
-# happen to be ASCII (for example a hand-written PDF or an SVG image). M1 wires
-# real converters for these; until then they are rejected instead of being
-# passed through as plain text.
+# happen to be ASCII (for example a hand-written PDF or an SVG image). Modern
+# formats convert locally; legacy and media formats are rejected with a hint
+# instead of being passed through as plain text.
 DOCUMENT_EXTENSIONS = {
     ".pdf": "pdf", ".doc": "doc", ".docx": "docx", ".rtf": "rtf", ".odt": "odt",
     ".ppt": "ppt", ".pptx": "pptx", ".odp": "odp",
@@ -98,18 +98,6 @@ def sniff(path: Path) -> ProbeResult:
         size=size,
         head=head,
     )
-
-
-def supported_extensions() -> list[str]:
-    """Extensions the M0 text-family converter handles."""
-    values = (
-        MARKDOWN_EXTENSIONS
-        | DELIMITED_EXTENSIONS
-        | STRUCTURED_EXTENSIONS
-        | CODE_EXTENSIONS
-        | {".txt", ".text", ".log", ".rst", ".tex"}
-    )
-    return sorted(values)
 
 
 def _looks_textual(head: bytes) -> bool:

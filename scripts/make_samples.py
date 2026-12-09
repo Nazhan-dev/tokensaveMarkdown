@@ -1,60 +1,83 @@
-"""Generate optional Office samples for the converter spike.
+"""Generate optional sample documents for manual testing and the spike.
 
 Run: python scripts/make_samples.py
 """
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SAMPLES = ROOT / "samples"
-GENERATED = SAMPLES / "generated"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.fixtures import build_docx, build_html, build_pdf, build_pptx, build_xlsx  # noqa: E402
+
+GENERATED = ROOT / "samples" / "generated"
 
 
 def make_docx() -> str:
-    from docx import Document
-
-    doc = Document()
-    doc.add_heading("Quarterly update", level=1)
-    doc.add_paragraph("This document exercises the DOCX converter.")
-    doc.add_heading("Highlights", level=2)
-    for item in ("Local conversion first", "AI only when needed", "Token report in every job"):
-        doc.add_paragraph(item, style="List Bullet")
-    table = doc.add_table(rows=2, cols=2)
-    table.cell(0, 0).text = "Metric"
-    table.cell(0, 1).text = "Value"
-    table.cell(1, 0).text = "Files converted"
-    table.cell(1, 1).text = "42"
-    path = GENERATED / "quarterly-update.docx"
-    doc.save(path)
+    path = build_docx(
+        GENERATED / "quarterly-update.docx",
+        "Quarterly update",
+        ["This document exercises the DOCX converter."],
+        bullets=["Local conversion first", "AI only when needed", "Token report in every job"],
+        table=[["Metric", "Value"], ["Files converted", "42"]],
+    )
     return str(path)
 
 
 def make_pptx() -> str:
-    from pptx import Presentation
-
-    presentation = Presentation()
-    slide = presentation.slides.add_slide(presentation.slide_layouts[1])
-    slide.shapes.title.text = "TokenSave Markdown"
-    slide.placeholders[1].text = "Local-first conversion\nBYOK AI fallback\nToken savings"
-    path = GENERATED / "pitch.pptx"
-    presentation.save(path)
+    path = build_pptx(
+        GENERATED / "pitch.pptx",
+        [
+            {
+                "title": "TokenSave Markdown",
+                "bullets": ["Local-first conversion", "BYOK AI fallback", "Token savings"],
+            },
+            {
+                "title": "Formats",
+                "table": [["Format", "Engine"], ["PDF", "pdfplumber"], ["DOCX", "mammoth"]],
+            },
+        ],
+    )
     return str(path)
 
 
 def make_xlsx() -> str:
-    from openpyxl import Workbook
+    path = build_xlsx(
+        GENERATED / "rates.xlsx",
+        [
+            (
+                "Rates",
+                [
+                    ["Format", "Engine", "AI needed"],
+                    ["PDF text", "pdfplumber", "No"],
+                    ["Scanned PDF", "Tesseract", "Optional"],
+                    ["DOCX", "mammoth", "No"],
+                ],
+            )
+        ],
+    )
+    return str(path)
 
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "Rates"
-    sheet.append(["Format", "Engine", "AI needed"])
-    sheet.append(["PDF text", "Docling", "No"])
-    sheet.append(["Scanned PDF", "Tesseract", "Optional"])
-    sheet.append(["DOCX", "MarkItDown", "No"])
-    path = GENERATED / "rates.xlsx"
-    workbook.save(path)
+
+def make_pdf() -> str:
+    path = build_pdf(
+        GENERATED / "report.pdf",
+        [["Quarterly report", "Converted locally."], ["Highlights", "Zero tokens."]],
+        title="Quarterly report",
+    )
+    return str(path)
+
+
+def make_html() -> str:
+    path = build_html(
+        GENERATED / "page.html",
+        "Sample page",
+        "<h1>Sample page</h1><p>Local <strong>HTML</strong> conversion.</p><ul><li>One</li><li>Two</li></ul>",
+    )
     return str(path)
 
 
@@ -64,6 +87,8 @@ def main() -> int:
         ("docx", make_docx),
         ("pptx", make_pptx),
         ("xlsx", make_xlsx),
+        ("pdf", make_pdf),
+        ("html", make_html),
     ]
     for label, builder in builders:
         try:

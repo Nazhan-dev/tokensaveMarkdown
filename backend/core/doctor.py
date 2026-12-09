@@ -24,12 +24,22 @@ class Check:
 OPTIONAL_MODULES = [
     ("markitdown", "MarkItDown"),
     ("docling", "Docling (PDF layout)"),
+    ("pdfplumber", "pdfplumber (PDF text)"),
+    ("mammoth", "Mammoth (DOCX)"),
+    ("markdownify", "markdownify (DOCX to MD)"),
     ("fitz", "PyMuPDF"),
     ("pptx", "python-pptx"),
     ("openpyxl", "openpyxl"),
     ("trafilatura", "Trafilatura (HTML)"),
     ("pytesseract", "pytesseract (OCR)"),
     ("ebooklib", "EbookLib"),
+]
+
+CAPABILITY_LABELS = [
+    ("pdf", "PDF conversion"),
+    ("office", "Office conversion"),
+    ("html", "HTML conversion"),
+    ("ocr", "Image OCR"),
 ]
 
 OPTIONAL_BINARIES = [
@@ -93,6 +103,16 @@ def run_checks(keychain_test: bool = False) -> list[Check]:
             )
         )
 
+    checks.append(_database_check())
+
+    from .capabilities import capabilities
+
+    features = capabilities()
+    for key, label in CAPABILITY_LABELS:
+        ready = bool(features.get(key))
+        detail = "ready" if ready else _missing_detail(key)
+        checks.append(Check(label, ready, detail, required=False))
+
     for binary, label in OPTIONAL_BINARIES:
         found = shutil.which(binary)
         checks.append(
@@ -105,6 +125,26 @@ def run_checks(keychain_test: bool = False) -> list[Check]:
         )
 
     return checks
+
+
+def _database_check() -> Check:
+    try:
+        from . import history
+
+        jobs = history.count()
+        return Check("History database", True, f"{jobs} saved job(s) at {history.database_path()}")
+    except Exception as exc:  # noqa: BLE001 - report any SQLite failure as a check
+        return Check("History database", False, f"unavailable: {exc}")
+
+
+def _missing_detail(key: str) -> str:
+    hints = {
+        "pdf": "install pdfplumber",
+        "office": "install mammoth, python-pptx, and openpyxl",
+        "html": "install markitdown or trafilatura",
+        "ocr": "install Tesseract OCR plus pytesseract and Pillow",
+    }
+    return "unavailable: " + hints.get(key, "missing dependency")
 
 
 def format_report(checks: list[Check]) -> str:

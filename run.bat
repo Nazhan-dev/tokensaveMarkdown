@@ -17,6 +17,13 @@ if not exist ".venv\Scripts\python.exe" (
   if errorlevel 1 exit /b 1
   ".venv\Scripts\python.exe" -m pip install -e .
   if errorlevel 1 exit /b 1
+) else (
+  ".venv\Scripts\python.exe" -c "import fastapi, keyring, pdfplumber, mammoth, markdownify, pptx, openpyxl" >nul 2>nul
+  if errorlevel 1 (
+    echo Installing updated dependencies...
+    ".venv\Scripts\python.exe" -m pip install -e .
+    if errorlevel 1 exit /b 1
+  )
 )
 
 ".venv\Scripts\python.exe" -m backend.app

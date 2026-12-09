@@ -15,6 +15,7 @@ from typing import Any
 
 APP_NAME = "TokenSaveMarkdown"
 DEFAULT_PORT = 8765
+CONFIG_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class AppPaths:
     root: Path
     jobs: Path
     output: Path
+    cache: Path
     config: Path
     db: Path
     logs: Path
@@ -46,6 +48,7 @@ def get_paths() -> AppPaths:
         root=root,
         jobs=root / "jobs",
         output=root / "output",
+        cache=root / "cache",
         config=root / "config.json",
         db=root / "tokensave.db",
         logs=root / "logs",
@@ -55,10 +58,15 @@ def get_paths() -> AppPaths:
 def default_config(paths: AppPaths | None = None) -> dict[str, Any]:
     paths = paths or get_paths()
     return {
-        "version": 1,
+        "version": CONFIG_VERSION,
         "mode": "local",
         "max_file_mb": 50,
         "output_dir": str(paths.output),
+        "conversion": {
+            "cache": True,
+            "max_pdf_pages": 200,
+            "ocr_language": "eng",
+        },
         "ai": {
             "enabled": False,
             "default_provider": "google",
@@ -112,7 +120,7 @@ def write_config(config: dict[str, Any]) -> None:
 
 def ensure_app_dirs() -> AppPaths:
     paths = get_paths()
-    for directory in (paths.root, paths.jobs, paths.output, paths.logs):
+    for directory in (paths.root, paths.jobs, paths.output, paths.cache, paths.logs):
         directory.mkdir(parents=True, exist_ok=True)
     if not paths.config.exists():
         write_config(default_config(paths))

@@ -1,7 +1,7 @@
-"""M0 converter for text-family files.
+"""Text-family converter.
 
 Handles Markdown, plain text, CSV/TSV, structured text (JSON/XML/YAML/TOML),
-and source code. Binary formats arrive in M1.
+and source code. Binary formats use the dedicated converters in this package.
 """
 
 from __future__ import annotations
@@ -11,12 +11,10 @@ import io
 import re
 from pathlib import Path
 
-from ..core.probe import ProbeResult
+from ..core.probe import HTML_EXTENSIONS, ProbeResult, TEXT_EXTENSIONS
 from ..core.tokens import estimate_tokens
 from .base import ConversionError, ConversionOptions, ConversionResult, UnsupportedFormat
-
-MAX_CSV_ROWS = 200
-MAX_CSV_COLS = 30
+from .tables import MAX_TABLE_ROWS, rows_to_markdown
 
 LANGUAGE_BY_EXTENSION = {
     ".py": "python",
@@ -83,6 +81,10 @@ HANDLED_KINDS = {"markdown", "text", "delimited", "structured", "code"}
 
 class TextConverter:
     name = "text"
+    extensions = TEXT_EXTENSIONS - HTML_EXTENSIONS
+
+    def available(self) -> bool:
+        return True
 
     def can_handle(self, probe: ProbeResult) -> bool:
         return probe.is_text and probe.kind in HANDLED_KINDS
@@ -158,21 +160,16 @@ def _first_line(text: str) -> str | None:
     return None
 
 
-def _md_cell(value: str) -> str:
-    return value.replace("|", "\\|").replace("\r", "").replace("\n", "<br>").strip()
-
-
 def _delimited_to_markdown(text: str, delimiter: str) -> tuple[str, list[str]]:
-    warnings: list[str] = []
     if not text.strip():
         return "", ["Delimited file is empty."]
 
     rows: list[list[str]] = []
     try:
         reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-        for index, row in enumerate(reader):
+        for row in reader:
             rows.append(row)
-            if index > MAX_CSV_ROWS:
+            if len(rows) >= MAX_TABLE_ROWS + 2:
                 break
     except csv.Error as exc:
         return text, [f"Could not parse delimited file: {exc}"]
@@ -180,24 +177,4 @@ def _delimited_to_markdown(text: str, delimiter: str) -> tuple[str, list[str]]:
     if not rows:
         return "", ["Delimited file has no rows."]
 
-    if len(rows) > MAX_CSV_ROWS + 1:
-        rows = rows[: MAX_CSV_ROWS + 1]
-        warnings.append(f"Delimited file truncated to the first {MAX_CSV_ROWS} data rows.")
-    if any(len(row) > MAX_CSV_COLS for row in rows):
-        warnings.append(f"Delimited file truncated to the first {MAX_CSV_COLS} columns.")
-
-    width = min(max(len(row) for row in rows), MAX_CSV_COLS)
-    if width == 0:
-        return "", ["Delimited file has no columns."]
-
-    header = rows[0][:width] + [""] * max(0, width - len(rows[0]))
-    lines = [
-        "| " + " | ".join(_md_cell(cell) or " " for cell in header) + " |",
-        "| " + " | ".join("---" for _ in range(width)) + " |",
-    ]
-
-    for row in rows[1:]:
-        padded = row[:width] + [""] * max(0, width - len(row))
-        lines.append("| " + " | ".join(_md_cell(cell) for cell in padded) + " |")
-
-    return "\n".join(lines) + "\n", warnings
+    return rows_to_markdown(rows)

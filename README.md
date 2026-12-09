@@ -9,7 +9,10 @@ Two modes:
 
 ## Status
 
-**M0 — foundation.** The app runs, converts text/Markdown/CSV/JSON files, previews rendered Markdown, and downloads the result. Format engines and the AI provider layer arrive in later milestones.
+**M1 — document engines, history, and cache.** PDF, Word, PowerPoint, Excel,
+HTML, and image OCR now convert locally. Every job is saved to a local SQLite
+history, and identical files are served from a content-addressed cache. The AI
+provider layer arrives in M3.
 
 ## Why
 
@@ -45,6 +48,9 @@ tsm --version
 tsm doctor
 tsm doctor --keychain-test
 tsm convert samples\hello.txt -o out\hello.md
+tsm convert report.pdf --max-pages 40 --ocr-language eng
+tsm cache
+tsm cache --clear
 tsm serve
 ```
 
@@ -58,8 +64,9 @@ tsm serve
 .venv\Scripts\python -m pytest
 ```
 
-Converter output is pinned by golden files in `tests/golden`. After an
-intentional format change, regenerate and review the diff:
+Converter output is pinned by golden files in `tests/golden`. Fixtures are
+generated at test time (DOCX, PPTX, XLSX, HTML, and PDF), so the repository
+stays small. After an intentional format change, regenerate and review the diff:
 
 ```bat
 set UPDATE_GOLDEN=1
@@ -67,40 +74,71 @@ set UPDATE_GOLDEN=1
 set UPDATE_GOLDEN=
 ```
 
-## What works in M0
+## What works in M1
 
 - Drag-and-drop upload, queue, live status, and per-job errors.
 - Text-family conversion: Markdown, plain text, CSV/TSV, JSON/JSONL, XML,
   YAML, TOML, INI, and source code.
-- GFM table output for delimited files, with pipe escaping and row/column caps.
+- **PDF** — page text, GFM tables, page markers, page limits, metadata titles.
+  Scanned pages are transcribed with OCR when Tesseract is installed and are
+  reported clearly when it is not.
+- **Word (.docx)** — headings, paragraphs, lists, and tables through Mammoth.
+- **PowerPoint (.pptx)** — one section per slide, speaker text, and tables.
+- **Excel (.xlsx)** — one GFM table per sheet, with row/column caps.
+- **HTML** — readable article text through MarkItDown, with title detection.
+- **Images** — PNG/JPEG/WebP/BMP/TIFF text through local Tesseract OCR.
+- GFM table output with pipe escaping and row/column caps.
 - Rendered and raw Markdown preview, copy, and `.md` download.
 - Token estimate per job (`~source -> ~markdown`) and a savings percentage.
+- **Durable history** — jobs survive restarts, stored in `tokensave.db`.
+- **Content cache** — a file is converted once per extension and options;
+  later uploads of the same bytes are marked `CACHED` and finish instantly.
+  Cache hits and size are visible in Settings and can be cleared there.
 - OS keychain round-trip check from Settings.
 - Local environment doctor and converter spike report.
 - Offline-friendly UI: `marked` and DOMPurify are vendored, not loaded from a CDN.
 - No telemetry and no outbound requests in Local mode.
 
-## Not in M0
+## Not in M1
 
-- PDF, Office, HTML, and OCR conversion (M1).
-- Durable history and the content-addressed cache (M1).
 - AI provider setup and the two-mode router (M3). The UI shows the mode switch
   and provider slots now, disabled, so the shape is visible.
 - Audio/video transcription and the export profiles (`llm.md`, chunks).
+- Legacy binary Office formats (`.doc`, `.ppt`, `.xls`); the app suggests
+  saving as the modern extension instead.
+- PDF layout reconstruction and multi-column ordering beyond pdfplumber's
+  text and table extraction.
+- OCR for PDFs is capped per job to keep conversion predictable.
+
+## Conversion engines
+
+| Input | Primary engine | Notes |
+| --- | --- | --- |
+| PDF | `pdfplumber` | Text, tables, page markers; OCR fallback per page |
+| DOCX | `mammoth` + `markdownify` | Falls back to MarkItDown |
+| PPTX | `python-pptx` | Text and tables; images/charts skipped |
+| XLSX | `openpyxl` | Values only; formulas use cached results |
+| HTML | MarkItDown | Optional Trafilatura boost if installed |
+| Images | `pytesseract` + Tesseract | Optional; errors are actionable |
+| Text family | built-in | No third-party engine |
+
+All engines run on the local machine. MarkItDown remains installed as a
+fallback and comparison engine.
 
 ## Project layout
 
 ```text
 backend/                 FastAPI app, conversion core, provider adapters
   api/routes.py          uploads, jobs, SSE progress, preview, download
-  core/                  config, keychain, probe, jobs, tokens, validation
+  core/                  config, keychain, probe, history, cache, tokens
   core/providers/        provider contracts (adapters arrive in M3)
-  converters/            local converters; text-family in M0
+  converters/            text, PDF, Office, HTML, image OCR, registry
 frontend/                vanilla JS UI
   vendor/                pinned marked + DOMPurify (offline)
 cli.py                   tsm command line
 scripts/                 doctor, converter spike, sample generator
-tests/                   pytest suite
+tests/                   pytest suite and golden snapshots
+tools/fixtures.py        generates test documents without writer libraries
 samples/                 small local test files
 requirements.txt         runtime dependencies
 requirements-optional.txt  Docling, OCR, HTML, ebook engines
@@ -108,8 +146,8 @@ requirements-optional.txt  Docling, OCR, HTML, ebook engines
 
 ## Converter spike
 
-MarkItDown is installed with PDF/DOCX/PPTX/XLSX support so we can compare
-engines before writing M1 converters:
+MarkItDown is installed with PDF/DOCX/PPTX/XLSX support so engines can be
+compared against the native converters:
 
 ```bat
 .venv\Scripts\python scripts\spike.py
@@ -126,7 +164,10 @@ The report is written to the app data folder under `output/spike-report.md`
 - CSP, `X-Content-Type-Options`, `Referrer-Policy`, and frame denial are set.
 - Uploads are size-capped, saved under generated job IDs, and checked by
   extension and content probing before conversion.
-- Deleting a job removes its source and result files.
+- Deleting a job removes its source and result files. The cache entry is kept
+  until cleared from Settings or `tsm cache --clear`.
+- The history database stores metadata only: filenames, hashes, status, engine,
+  and token estimates. Converted text stays in job folders.
 
 ## Privacy
 
@@ -138,8 +179,8 @@ The report is written to the app data folder under `output/spike-report.md`
 ## Roadmap
 
 - **M0** — scaffold, local text slice, preview/export, keychain check, converter spike.
-- **M1** — PDF/Office/HTML/OCR conversion, normalization, validation, cache, CLI parity.
-- **M2** — queue polish, history, exports (`llm.md`, chunks), warnings UI.
+- **M1** — PDF/Office/HTML/OCR conversion, durable history, content cache, CLI parity.
+- **M2** — queue polish, export profiles (`llm.md`, chunks), warnings UI.
 - **M3** — BYOK provider layer, two modes, capability routing, budgets.
 - **M4** — packaging, docs, golden test corpus.
 

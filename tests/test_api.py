@@ -96,7 +96,41 @@ def test_unsupported_file_reports_an_error(client: TestClient) -> None:
     created = response.json()
     final = wait_for(client, created["id"])
     assert final["status"] == "error"
-    assert "Unsupported" in final["error"]
+    assert "OCR" in final["error"]
+
+
+def test_binary_office_and_pdf_uploads(client: TestClient, tmp_path: Path) -> None:
+    from tools.fixtures import build_pdf, build_xlsx
+
+    workbook = build_xlsx(
+        tmp_path / "rates.xlsx",
+        [("Rates", [["Format", "Engine"], ["PDF", "pdfplumber"]])],
+    )
+    created = client.post(
+        "/api/jobs",
+        files={
+            "file": (
+                "rates.xlsx",
+                workbook.read_bytes(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    ).json()
+    final = wait_for(client, created["id"])
+    assert final["status"] == "done"
+    assert final["engine"] == "openpyxl"
+    result = client.get(f"/api/jobs/{created['id']}/result.md")
+    assert "| Format | Engine |" in result.text
+
+    report = build_pdf(tmp_path / "report.pdf", [["Hello from a PDF"]])
+    created = client.post(
+        "/api/jobs",
+        files={"file": ("report.pdf", report.read_bytes(), "application/pdf")},
+    ).json()
+    final = wait_for(client, created["id"])
+    assert final["status"] == "done"
+    assert final["engine"] == "pdf"
+    assert "Hello from a PDF" in client.get(f"/api/jobs/{created['id']}/result.md").text
 
 
 def test_empty_upload_is_rejected(client: TestClient) -> None:

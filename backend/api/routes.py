@@ -14,11 +14,12 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 
 from .. import __version__
 from ..converters.base import ConversionOptions
-from ..converters.registry import get_converters
-from ..core import keychain
+from ..converters.registry import get_converters, supported_extensions
+from ..core import cache, keychain
+from ..core.capabilities import capabilities
 from ..core.config import ensure_app_dirs, public_config, read_config
+from ..core.history import count as history_count
 from ..core.jobs import Job, JobStore, new_job_id, run_job
-from ..core.probe import supported_extensions
 
 router = APIRouter(prefix="/api")
 store = JobStore()
@@ -29,6 +30,7 @@ _background: set[asyncio.Task] = set()
 def health() -> dict:
     paths = ensure_app_dirs()
     config = read_config()
+    conversion = config.get("conversion", {})
     return {
         "status": "ok",
         "version": __version__,
@@ -39,6 +41,13 @@ def health() -> dict:
             "available": keychain.available(),
         },
         "supported": supported_extensions(),
+        "capabilities": capabilities(),
+        "cache": cache.stats(),
+        "history": {"jobs": history_count()},
+        "limits": {
+            "max_file_mb": int(config.get("max_file_mb", 50)),
+            "max_pdf_pages": int(conversion.get("max_pdf_pages", 200)),
+        },
         "ai_ready": False,
     }
 
@@ -53,8 +62,20 @@ def converters() -> dict:
     return {
         "extensions": supported_extensions(),
         "converters": [converter.name for converter in get_converters()],
+        "capabilities": capabilities(),
         "ai_ready": False,
     }
+
+
+@router.get("/cache")
+def cache_stats() -> dict:
+    return cache.stats()
+
+
+@router.delete("/cache")
+def cache_clear() -> dict:
+    removed = cache.clear()
+    return {"removed": removed, **cache.stats()}
 
 
 @router.post("/system/keychain-test")
@@ -63,8 +84,19 @@ async def keychain_test() -> dict:
 
 
 @router.get("/jobs")
-def list_jobs() -> dict:
-    return {"jobs": [job.public() for job in store.all()]}
+def list_jobs(limit: int = 200) -> dict:
+    return {"jobs": [job.public() for job in store.all()[: max(1, min(limit, 500))]]}
+
+
+@router.post("/jobs/clear-finished")
+def clear_finished() -> dict:
+    removed = 0
+    for job in store.all():
+        if job.status in {"done", "error"}:
+            store.delete(job.id)
+            shutil.rmtree(job.directory, ignore_errors=True)
+            removed += 1
+    return {"removed": removed}
 
 
 @router.get("/jobs/{job_id}")
@@ -112,6 +144,9 @@ async def create_job(file: UploadFile = File(...)) -> dict:
     options = ConversionOptions(
         mode=str(config.get("mode", "local")),
         max_file_mb=max_mb,
+        max_pdf_pages=int(config.get("conversion", {}).get("max_pdf_pages", 200)),
+        ocr_language=str(config.get("conversion", {}).get("ocr_language", "eng")),
+        cache=bool(config.get("conversion", {}).get("cache", True)),
     )
     job = Job(
         id=job_id,

@@ -9,13 +9,61 @@ from ..core.probe import ProbeResult, sniff
 from ..core.tokens import estimate_tokens
 from ..core.validate import validate_markdown
 from .base import ConversionOptions, ConversionResult, UnsupportedFormat
+from .html import HtmlConverter
+from .image import ImageConverter
+from .office import DocxConverter, PptxConverter, XlsxConverter
+from .pdf import PdfConverter
 from .text import TextConverter
 
-_CONVERTERS = (TextConverter(),)
+_CONVERTERS = (
+    TextConverter(),
+    HtmlConverter(),
+    PdfConverter(),
+    DocxConverter(),
+    PptxConverter(),
+    XlsxConverter(),
+    ImageConverter(),
+)
+
+_KIND_LABELS = {
+    "pdf": "PDF",
+    "doc": "Word", "docx": "Word", "rtf": "RTF", "odt": "ODT",
+    "ppt": "PowerPoint", "pptx": "PowerPoint", "odp": "ODP",
+    "xls": "Excel", "xlsx": "Excel", "ods": "ODS",
+    "epub": "EPUB", "mobi": "MOBI",
+    "image": "Image", "audio": "Audio", "video": "Video",
+    "archive": "Archive", "html": "HTML", "binary": "Binary",
+}
+
+_LEGACY_HINTS = {
+    "doc": "Save it as .docx first.",
+    "ppt": "Save it as .pptx first.",
+    "xls": "Save it as .xlsx first.",
+    "odt": "Save it as .docx first.",
+    "odp": "Save it as .pptx first.",
+    "ods": "Save it as .xlsx first.",
+    "rtf": "Save it as .docx first.",
+}
+
+SUPPORTED_SUMMARY = (
+    "text, Markdown, CSV/TSV, JSON, XML, YAML, TOML, code, HTML, PDF, "
+    "Word (.docx), PowerPoint (.pptx), Excel (.xlsx), and images with OCR"
+)
 
 
 def get_converters() -> tuple:
     return _CONVERTERS
+
+
+def supported_extensions() -> list[str]:
+    """Extensions this installation can convert right now."""
+    extensions: set[str] = set()
+    for converter in _CONVERTERS:
+        available = getattr(converter, "available", None)
+        if callable(available) and not available():
+            continue
+        extensions |= set(getattr(converter, "extensions", set()))
+    return sorted(extensions)
 
 
 def find_converter(probe: ProbeResult):
@@ -34,20 +82,13 @@ def convert_file(
     probe = sniff(path)
     converter = find_converter(probe)
     if converter is None:
-        label = {
-            "pdf": "PDF",
-            "doc": "Word", "docx": "Word", "rtf": "RTF", "odt": "ODT",
-            "ppt": "PowerPoint", "pptx": "PowerPoint", "odp": "ODP",
-            "xls": "Excel", "xlsx": "Excel", "ods": "ODS",
-            "epub": "EPUB", "mobi": "MOBI",
-            "image": "Image", "audio": "Audio", "video": "Video",
-            "archive": "Archive", "html": "HTML", "binary": "Binary",
-        }.get(probe.kind, probe.kind.title() or "Unknown")
-        raise UnsupportedFormat(
-            f"Unsupported file type ({label}; {probe.extension or 'no extension'}). "
-            "M0 handles text, Markdown, CSV/TSV, JSON, XML, YAML, TOML, and code files. "
-            f"{label} conversion arrives in M1."
-        )
+        label = _KIND_LABELS.get(probe.kind, probe.kind.title() or "Unknown")
+        hint = _LEGACY_HINTS.get(probe.kind)
+        message = f"Unsupported file type ({label}; {probe.extension or 'no extension'}). "
+        if hint:
+            message += hint + " "
+        message += f"Supported now: {SUPPORTED_SUMMARY}."
+        raise UnsupportedFormat(message)
 
     result = converter.convert(path, probe, options)
     result.markdown = normalize_markdown(result.markdown)

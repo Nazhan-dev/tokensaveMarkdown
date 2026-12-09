@@ -70,7 +70,7 @@
             <h1 id="convert-title">Convert</h1>
             <p class="panel-sub">Local conversion. Zero tokens by default.</p>
           </div>
-          <span class="badge" id="format-badge">M0 text</span>
+          <span class="badge" id="format-badge">M1 local</span>
         </div>
 
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose files to convert">
@@ -84,7 +84,7 @@
           </span>
           <span class="drop-title">Drop files to convert</span>
           <span class="drop-sub">or <span class="link">browse</span> from your computer</span>
-          <span class="drop-note" id="drop-note">M0 supports text, Markdown, CSV, JSON, XML, YAML, and code files.</span>
+          <span class="drop-note" id="drop-note">PDF, Word, PowerPoint, Excel, HTML, images (OCR), text, Markdown, CSV, JSON, YAML, and code — converted on this machine.</span>
         </div>
 
         <div class="queue-head">
@@ -166,9 +166,18 @@
         </section>
 
         <section class="setting-group">
+          <h3>History &amp; cache</h3>
+          <div class="kv"><span>Saved jobs</span><span id="history-count">—</span></div>
+          <div class="kv"><span>Cache entries</span><span id="cache-entries">—</span></div>
+          <div class="kv"><span>Cache size</span><span id="cache-size">—</span></div>
+          <button type="button" class="btn btn-ghost" id="cache-clear">Clear conversion cache</button>
+          <p class="hint">Identical files are converted once; later uploads reuse the hashed cache entry. Job history is stored in a local SQLite database.</p>
+        </section>
+
+        <section class="setting-group">
           <h3>App data</h3>
           <code id="app-dir">—</code>
-          <p class="hint">Jobs and converted files stay on this machine. No telemetry.</p>
+          <p class="hint">Jobs, cache, and converted files stay on this machine. No telemetry.</p>
         </section>
 
         <footer class="dialog-foot">

@@ -73,6 +73,7 @@ function bindEvents() {
   $("#queue").addEventListener("click", onQueueClick);
   $("#queue").addEventListener("keydown", onQueueKeydown);
   $("#clear-finished").addEventListener("click", clearFinished);
+  $("#cache-clear").addEventListener("click", clearCache);
   $("#copy-md").addEventListener("click", copyMarkdown);
   $$(".tab").forEach((tab) => {
     tab.addEventListener("click", () => setTab(tab.dataset.tab));
@@ -134,7 +135,7 @@ async function loadJobs() {
 
 function updateSystemUI() {
   const count = state.health?.supported?.length || state.supported.length;
-  $("#format-badge").textContent = count ? `${count} formats` : "M0 text";
+  $("#format-badge").textContent = count ? `${count} formats` : "M1 local";
   if (!state.health) return;
 
   $("#app-dir").textContent = state.health.app_dir || "unknown";
@@ -142,6 +143,17 @@ function updateSystemUI() {
   const keychainReady = Boolean(state.health.keychain?.available);
   $("#keychain-status").textContent = keychainReady ? "available" : "unavailable";
   $("#keychain-status").className = keychainReady ? "status-ok" : "status-bad";
+  applyCacheStats(state.health.cache, state.health.history);
+}
+
+function applyCacheStats(cache, history) {
+  if (cache) {
+    $("#cache-entries").textContent = String(cache.entries ?? 0);
+    $("#cache-size").textContent = fmtSize(cache.bytes ?? 0);
+  }
+  if (history) {
+    $("#history-count").textContent = String(history.jobs ?? 0);
+  }
 }
 
 /* Upload and conversion */
@@ -217,6 +229,7 @@ function watchJob(jobId) {
     } else if (wasSelected) {
       renderErrorPreview(job);
     }
+    refreshStorage();
   };
 
   const startPolling = () => {
@@ -287,6 +300,7 @@ function jobCard(job) {
       : "";
   const saved = job.savings_pct != null ? `${Math.round(job.savings_pct)}% smaller` : "";
   const details = [fmtSize(job.size), `<span class="status-text ${status.cls}">${status.label}</span>`];
+  if (job.engine) details.push(escapeHtml(job.engine));
   if (tokenLine) details.push(tokenLine);
   if (saved) details.push(saved);
 
@@ -308,6 +322,7 @@ function jobCard(job) {
       <div class="job-main">
         <div class="job-title-row">
           <span class="job-name">${escapeHtml(job.filename)}</span>
+          ${job.cached ? '<span class="route-badge is-cache" title="Reused from the content cache">CACHED</span>' : ""}
           <span class="route-badge">${escapeHtml(String(job.route || "local").toUpperCase())}</span>
         </div>
         <div class="job-sub">${details.join(" · ")}</div>
@@ -433,6 +448,7 @@ function previewMeta(job) {
     `<span class="chip chip-accent">${escapeHtml(String(job.route || "local").toUpperCase())} route</span>`,
   ];
   if (job.engine) chips.push(`<span class="chip">${escapeHtml(job.engine)}</span>`);
+  if (job.cached) chips.push(`<span class="chip chip-good">cache hit</span>`);
   if (job.markdown_tokens != null) {
     chips.push(
       `<span class="chip">~${fmtTokens(job.source_tokens)} → ~${fmtTokens(job.markdown_tokens)} tokens</span>`
@@ -511,21 +527,53 @@ async function removeJob(jobId) {
   state.jobs = state.jobs.filter((item) => item.id !== jobId);
   if (state.selectedId === jobId) clearPreview();
   renderQueue();
+  refreshStorage();
 }
 
 async function clearFinished() {
   const finished = state.jobs.filter((job) => job.status === "done" || job.status === "error");
   if (!finished.length) return;
 
-  await Promise.allSettled(
-    finished.map((job) => fetch(`/api/jobs/${job.id}`, { method: "DELETE" }))
-  );
+  const response = await fetch("/api/jobs/clear-finished", { method: "POST" });
+  if (!response.ok) {
+    toast("Could not clear finished jobs.", "error");
+    return;
+  }
+  const payload = await response.json().catch(() => ({}));
 
   const finishedIds = new Set(finished.map((job) => job.id));
   state.jobs = state.jobs.filter((job) => !finishedIds.has(job.id));
   if (finishedIds.has(state.selectedId)) clearPreview();
   renderQueue();
-  toast(`Cleared ${finished.length} finished job${finished.length === 1 ? "" : "s"}.`, "success");
+  refreshStorage();
+  toast(`Cleared ${payload.removed ?? finished.length} finished job${finished.length === 1 ? "" : "s"}. Cached results were kept.`, "success");
+}
+
+async function clearCache() {
+  const button = $("#cache-clear");
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/cache", { method: "DELETE" });
+    if (!response.ok) throw new Error(`Cache clear failed (${response.status})`);
+    const result = await response.json();
+    applyCacheStats(result, state.health?.history);
+    toast(`Cleared ${result.removed ?? 0} cached conversion${result.removed === 1 ? "" : "s"}.`, "success");
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function refreshStorage() {
+  try {
+    const response = await fetch("/api/health", { cache: "no-store" });
+    if (!response.ok) return;
+    state.health = await response.json();
+    applyCacheStats(state.health.cache, state.health.history);
+  } catch {
+    /* the next job or settings open will try again */
+  }
 }
 
 /* Settings */
@@ -547,6 +595,8 @@ function populateSettings() {
   const status = $("#keychain-status");
   status.textContent = ready ? "available" : "unavailable";
   status.className = ready ? "status-ok" : "status-bad";
+  applyCacheStats(state.health?.cache, state.health?.history);
+  refreshStorage();
 }
 
 async function testKeychain() {

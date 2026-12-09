@@ -32,12 +32,27 @@ def build_parser() -> argparse.ArgumentParser:
         default="local",
         help="Conversion mode. AI is not wired yet, so assisted still runs locally.",
     )
+    convert.add_argument(
+        "--max-pages",
+        type=int,
+        default=200,
+        help="Maximum PDF pages to convert (default 200).",
+    )
+    convert.add_argument(
+        "--ocr-language",
+        default="eng",
+        help="Tesseract language for scanned pages and images (default eng).",
+    )
     convert.set_defaults(func=cmd_convert)
 
     serve = subparsers.add_parser("serve", help="Run the local web app.")
     serve.add_argument("--port", type=int, default=None, help="Port (default 8765).")
     serve.add_argument("--no-browser", action="store_true", help="Do not open a browser.")
     serve.set_defaults(func=cmd_serve)
+
+    cache = subparsers.add_parser("cache", help="Show or clear the conversion cache.")
+    cache.add_argument("--clear", action="store_true", help="Delete every cached conversion.")
+    cache.set_defaults(func=cmd_cache)
 
     doctor = subparsers.add_parser("doctor", help="Check Python, keychain, and optional engines.")
     doctor.add_argument(
@@ -61,7 +76,14 @@ def cmd_convert(args: argparse.Namespace) -> int:
         return 2
 
     try:
-        result = convert_file(path, ConversionOptions(mode=args.mode))
+        result = convert_file(
+            path,
+            ConversionOptions(
+                mode=args.mode,
+                max_pdf_pages=max(1, args.max_pages),
+                ocr_language=args.ocr_language,
+            ),
+        )
     except (UnsupportedFormat, ConversionError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -97,6 +119,20 @@ def cmd_serve(args: argparse.Namespace) -> int:
     from backend.app import run
 
     run()
+    return 0
+
+
+def cmd_cache(args: argparse.Namespace) -> int:
+    from backend.core import cache
+
+    if args.clear:
+        removed = cache.clear()
+        print(f"Cleared {removed} cached conversion{'s' if removed != 1 else ''}.")
+
+    stats = cache.stats()
+    print(f"Entries: {stats['entries']}")
+    print(f"Size:    {stats['bytes']} bytes")
+    print(f"Path:    {stats['path']}")
     return 0
 
 

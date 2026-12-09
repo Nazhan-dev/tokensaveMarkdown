@@ -19,7 +19,7 @@ def decide_route(
     config: dict,
     options: ConversionOptions,
 ) -> RouteDecision:
-    """M0 always routes locally.
+    """Always routes locally until the AI layer lands in M3.
 
     M3 replaces this with: local -> OCR -> capability-aware AI fallback.
     The signature is stable so callers do not change.

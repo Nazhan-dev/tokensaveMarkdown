@@ -652,6 +652,12 @@ a {
   letter-spacing: 0.09em;
 }
 
+.route-badge.is-cache {
+  border-color: var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+
 .job-sub {
   margin-top: 3px;
   color: var(--muted);

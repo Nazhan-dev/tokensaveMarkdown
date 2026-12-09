@@ -23,6 +23,9 @@ class ConversionOptions:
     ai_first: bool = False
     keep_local: bool = False
     max_file_mb: int = 50
+    max_pdf_pages: int = 200
+    ocr_language: str = "eng"
+    cache: bool = True
 
 
 @dataclass
