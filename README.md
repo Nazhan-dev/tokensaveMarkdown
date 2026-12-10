@@ -56,6 +56,11 @@ steps live in [docs/RELEASE.md](docs/RELEASE.md).
 
 The app opens at <http://127.0.0.1:8765>.
 
+```Code to use to run the web paste at : PS C:\Users\nazha\Documents\Default Project\tokensaveMarkdown>
+cd "C:\Users\nazha\Documents\Default Project\tokensaveMarkdown"
+.\run.bat
+```
+
 ## CLI
 
 ```bat
